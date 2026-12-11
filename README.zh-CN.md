@@ -1,8 +1,82 @@
-# Fenestra for Nikon Z8 (`C3.11`)
+# Fenestra for Nikon Z8 (`C3.11`) — `feat/red-halation-per-np3` 分支版
 
-[English](README.md) | **简体中文** · [详细使用教程与全菜单选项/文本详解（中文）](docs/features-and-usage.zh-CN.md) | [Complete Feature & Menu Reference (EN)](docs/features-and-usage.md) · [AI 一键打包提示词](docs/ai-build-prompt.md)
+[English](README.md) | **简体中文** · [分支更新日志 (`v71.7-r31-halation-v3`)](CHANGELOG-FORK.md) · [V3 双通道光谱红晕参考补丁](docs/patches/z8_hdf_v3_halation.patch) · [配套 MIT 色彩工作台 (`open-camera-color-studio`)](https://github.com/SweetSourFox/open-camera-color-studio) · [详细使用教程 (中文)](docs/features-and-usage.zh-CN.md)
 
-`fenestra-z8` 是面向 **Nikon Z8（原厂固件 C3.11）** 移植与扩展的开源固件与开发仓库（默认分支：`z8-c311`，上游基础：[WonderLantern/Fenestra](https://github.com/WonderLantern/Fenestra) 与 [XinmiaoZhao/NikonFirmwarePatch](https://github.com/XinmiaoZhao/NikonFirmwarePatch) `v0.5.1`）。
+[![Fork License](https://img.shields.io/badge/License-CC_BY--NC--SA_4.0_%2B_EXCEPTIONS.md-blue.svg)](LICENSE)
+[![Fork Release](https://img.shields.io/badge/Fork_Release-v71.7--r31--halation--v3-orange.svg)](CHANGELOG-FORK.md)
+[![QEMU Verified](https://img.shields.io/badge/QEMU_11.1.1-实测通过_(z8__unk%3D0%2C_panics%3D0)-brightgreen.svg)](CHANGELOG-FORK.md)
+[![Physical Camera](https://img.shields.io/badge/实体_Z8_真机-尚未刷机_(false)-yellow.svg)](CHANGELOG-FORK.md)
+
+> [!WARNING]
+> **分支验证状态与声明（`physical_camera_verified = false`）**
+> - 本分支（**`SweetSourFox/fenestra-z8` → `feat/red-halation-per-np3`**）基于上游 [`YCX81/fenestra-z8`](https://github.com/YCX81/fenestra-z8)（`z8-c311` 提交 [`ee81d18`](https://github.com/YCX81/fenestra-z8/commit/ee81d1801940205261907556d4a2089361e65a97)），新增 **单槽 NP3 绑定 `hdf_style` 持久化**（`1026427`）、**Pre-LUT M2 光学红晕（`style=3`，`63e6934`）** 与 **V3 双通道光谱红晕参考补丁（`z8_hdf_v3_halation.patch`）**。
+> - **所有分支扩展代码均仅在 QEMU 11.1.1（全系统 `z8-qemu` 与 AArch64 `qemu-aarch64`）、Host ASan+UBSan 及 Unicorn R-X 完成仿真验证——尚未刷入实体 Nikon Z8 真机验证。**
+> - 完整遵循上游 **`CC BY-NC-SA 4.0 + EXCEPTIONS.md`**（明确允许商业摄影拍摄）与 **`GPL-3.0-only`**（`layer0_provider.c`）协议。下方夜景实拍检验图衍生自 Wikimedia Commons **CC BY 4.0** 开放获取原图（摄影师：`4300streetcar`，*Veggie Galaxy* `8256×5504` 与 *Tainan Street Traffic* `8234×5490`）。
+
+---
+
+## SweetSourFox 分支新增特性：Pre-LUT 光学红晕与单槽 NP3 `hdf_style` 联动
+
+### 1. 机内执行顺序与固件改动范围
+
+```text
+传感器 / 原始 NV16
+   │
+   ├─► [1. Pre-LUT 光学红晕]  (z8_hdf.c / z8_hdf_kernels.c，ARM64 NEON，style=3 / V3)
+   │      赶在电影感 3D/1D .cube LUT 将高光压缩至阈值之下前执行，确保点光源触发真实红晕
+   │      通过 z8_xm6_bridge.c 自动绕开闭源 XM6 DSP 链路（100% 开源 ARM64 C 实现）
+   │
+   ├─► [2. 33³ .cube 3D LUT + 单槽 NP3 配方]  (FLMREC0/1.CFG，832 B ExtCfgCtx.dma_buf，第 7 字节存 hdf_style)
+   │      切换 NIKON/CUSTOMPC/*.NP3 预设时自动联动还原对应光晕风格与颗粒档位
+   │
+   └─► [3. 动态 ZFG1 银盐颗粒]  (纯亮度 Y 通道叠加，CbCr 色度零偏移)
+          同时作用于背屏实时取景、EVF (layer0_provider.c) 与 45.7 MP JPEG 直出 (z8_native_filmsim_photo.c)
+```
+
+### 2. 全系统 `z8-qemu`（QEMU 11.1.1）夜景霓虹实时取景整机验证
+
+| `Veggie Galaxy` + `CS800T_Night_V3_33.cube` (`lut_active=true`, `disp_sub=16`, `panics=0`) | `Tainan Night` + `CS800T_Night_V3_Cinema_33.cube` (`lut_active=true`, `disp_sub=16`, `panics=0`) |
+| :---: | :---: |
+| ![z8-qemu V3 实时取景 Veggie Galaxy](docs/images/fork-z8-qemu-v3-live-veggie-galaxy.png) | ![z8-qemu V3 实时取景 Tainan Night](docs/images/fork-z8-qemu-v3-live-tainan-night.png) |
+
+### 3. 光晕物理内核演进（`V1 M2` → `V2` → `V3` 双通道补丁）与 45.7 MP 1:1 放大对照
+
+![V1 vs V2 vs V3 六色光谱光晕对比图](docs/images/fork-v3-halation-6bar-spectral-proof.png)
+
+| 内核版本 | 纯蓝光条 `dRGB` | 青色红渗漏 | 纯绿光条 `dRGB` | 纯红霓虹 `dRGB`（外环 `G/R`） | 白光核→裙边 `G/R` | 对应源码 / 补丁 |
+| :--- | :---: | :---: | :---: | :---: | :---: | :--- |
+| **V1 ARM64 (`style=3`, `63e6934`)** | `[25.84, 8.63, 0.18]` | `25.84 ADU` | `[27.62, 9.73, -0.17]` | `[27.62, 9.73, -0.17]` (`-0.0`) | `0.440 → 0.145` | 已集成于 `feat/red-halation-per-np3` |
+| **V3 CS800T (`profile=0`, ARM64 实测)** | **`[0.00, 0.00, 0.00]`** | **`0.06 ADU`** *(-99.8%)* | **`[0.08, 4.54, -0.07]`** | **`[33.68, 3.70, -0.29]`** (`0.057`) | **`0.578 → 0.227`** | [`docs/patches/z8_hdf_v3_halation.patch`](docs/patches/z8_hdf_v3_halation.patch) |
+
+| 全尺寸 `8256×5504` *Veggie Galaxy* 1:1 局部放大（CC BY 4.0 `4300streetcar`） | 全尺寸 `8234×5490` *Tainan Night* 1:1 局部放大（CC BY 4.0 `4300streetcar`） |
+| :---: | :---: |
+| ![45.7MP Veggie Galaxy 1:1 霓虹放大](docs/images/fork-v3-neon-1to1-veggie-galaxy.jpg) | ![45.7MP Tainan Night 1:1 霓虹放大](docs/images/fork-v3-neon-1to1-tainan-street.jpg) |
+
+### 4. 存储卡目录示例与配套 MIT 色彩工作台
+
+所有 MIT 纯净开源预设（满足嵌入式 `cube.c` `<= 33³`, `<= 2 MiB` 约束的 `.cube`、`0310 .NP3` 及实测 NPS `ZFG1` 颗粒构建脚本）维护于配套仓库 [`SweetSourFox/open-camera-color-studio`](https://github.com/SweetSourFox/open-camera-color-studio)：
+
+```text
+<SD 或 CFexpress 存储卡根目录>/
+├── FENESTRA/
+│   ├── ZF_GRAIN.BIN                     # 使用 MIT 脚本 gen_opensource_zfg1.py / build_stock_zfg1_grain.py 本地生成
+│   ├── FLMSIM0.CFG                      # 颗粒强度/尺寸 + hdf_style=3 (红晕), hdf_level=1..3
+│   ├── FLMREC0.CFG                      # 776 B 单槽 NP3 配方表（第 7 字节保存单槽 hdf_style）
+│   ├── FXPHOTO0.CFG                     # 当前 LUT 指向 -> LUTS\V3\CS800T_Night_V3_33.cube
+│   └── LUTS/V3/
+│       ├── CS800T_Night_V3_33.cube
+│       ├── CS800T_Night_V3_Cinema_33.cube
+│       └── Harman_Phoenix_II_V3_33.cube
+└── NIKON/CUSTOMPC/
+    ├── CS800T_Night_V3.NP3              # 兼容原厂 EXPEED 7 的 .NP3 (0310)
+    └── Vision3_500T_Night_V3.NP3
+```
+
+---
+
+## 上游基线：Fenestra for Nikon Z8 (`C3.11`)
+
+`fenestra-z8` 是面向 **Nikon Z8（原厂固件 C3.11）** 移植与扩展的开源固件与开发仓库（上游默认分支：`z8-c311`，上游基础：[WonderLantern/Fenestra](https://github.com/WonderLantern/Fenestra) 与 [XinmiaoZhao/NikonFirmwarePatch](https://github.com/XinmiaoZhao/NikonFirmwarePatch) `v0.5.1`）。
 
 本仓库包含三条清晰区分的路线——现已全面演进至 **`V71.7-r31` 无 Fenestra 纯净 EL1 旗舰版（`C 4.16`）**（直接构建于已通过实体 Nikon Z8 真机验证的 `V71.7-r25` `C 4.10` 与 `V71.7-r29` `C 4.14` 稳定基线之上）：
 

@@ -1,0 +1,32 @@
+--- a/filmsim/src/hdf/z8_hdf_kernels.c
++++ b/filmsim/src/hdf/z8_hdf_kernels.c
+@@ -680,18 +680,30 @@
+ /* V3 Physical Dual-Channel Spectral Red Halation Driver & Multi-Scale PSF:
+- * Replaces V2 coupled driver (0.68*R + 0.27*G + 0.05*B -> crushed pure red neon to 11%)
+- * and replaces block-height nearest Y indexing with exact center-aligned bilinear X/Y upsampling.
++ * 1. Independent Red-Emulsion Back-Reflection Driver (0.922*R + 0.078*G + 0.000*B, knee=36000):
++ *    Restores full crimson halation around pure red neon while blocking blue & cyan 100%.
++ * 2. Independent Green-Emulsion Back-Reflection Driver (0.180*R + 0.820*G + 0.000*B, knee=46000):
++ *    Prevents fake yellow-green wash on red neon and confines green-layer bloom to bright highlights.
++ * 3. Center-aligned X/Y bilinear upsampling eliminates 24px block-height vertical banding at 45.7MP.
++ * 4. Photographic log-exposure highlight shoulder head = 65535 - ((L * 115) >> 8).
+  */
++static inline uint32_t hdf_v3_red_driver(uint32_t lr, uint32_t lg, uint32_t lb) {
++    (void)lb; /* Blocked 100% by Carey Lea yellow filter layer */
++    return (236U * lr + 20U * lg + 128U) >> 8;
++}
++static inline uint32_t hdf_v3_green_driver(uint32_t lr, uint32_t lg, uint32_t lb) {
++    (void)lb;
++    return (46U * lr + 210U * lg + 128U) >> 8;
++}
+--- a/filmsim/src/hdf/z8_hdf.c
++++ b/filmsim/src/hdf/z8_hdf.c
+@@ -490,14 +490,14 @@
+-    /* V3 Halation dispatch: Z8_HDF_STYLE_HALATION_RED (profile=0 CS800T / profile=1 Phoenix II) */
++    /* V3 Halation profiles (zero FP, <= 512 KiB workspace):
++     *   profile=0 (style=4 / CS800T 5219):       wr={62,100,94} r=(1,4,7), wg={216,36,4} r=(1,2,2), rg_bleed=16/256
++     *   profile=1 (style=5 / Harman Phoenix II): wr={92,112,52} r=(1,3,5), wg={192,52,12} r=(1,2,3), rg_bleed=34/256
++     */
++    static const uint32_t v3_k_lvl[4]    = { 0U, 560U, 1080U, 1560U };
++    static const uint32_t v3_bquad_r[4]  = { 0U, 34000U, 44000U, 54000U };
++    static const uint32_t v3_bquad_g[4]  = { 0U, 26000U, 36000U, 46000U };

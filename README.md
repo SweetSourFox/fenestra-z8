@@ -1,8 +1,82 @@
-# Fenestra for Nikon Z8 (`C3.11`)
+# Fenestra for Nikon Z8 (`C3.11`) — `feat/red-halation-per-np3` Fork
 
-**English** | [简体中文](README.zh-CN.md) · [Complete Feature & Menu Reference (EN)](docs/features-and-usage.md) | [详细使用教程与全菜单选项/文本详解 (中文)](docs/features-and-usage.zh-CN.md) · [Copy-Paste AI Build Prompt](docs/ai-build-prompt.md)
+**English** | [简体中文](README.zh-CN.md) · [Fork Changelog (`v71.7-r31-halation-v3`)](CHANGELOG-FORK.md) · [V3 Dual-Channel Halation Patch](docs/patches/z8_hdf_v3_halation.patch) · [Companion MIT Studio (`open-camera-color-studio`)](https://github.com/SweetSourFox/open-camera-color-studio) · [Complete Feature & Menu Reference (EN)](docs/features-and-usage.md)
 
-`fenestra-z8` is the **Nikon Z8 (firmware C 3.11)** open-source firmware extension and SDK repository (default branch: `z8-c311`, built on [WonderLantern/Fenestra](https://github.com/WonderLantern/Fenestra) and [XinmiaoZhao/NikonFirmwarePatch](https://github.com/XinmiaoZhao/NikonFirmwarePatch) `v0.5.1`).
+[![Fork License](https://img.shields.io/badge/License-CC_BY--NC--SA_4.0_%2B_EXCEPTIONS.md-blue.svg)](LICENSE)
+[![Fork Release](https://img.shields.io/badge/Fork_Release-v71.7--r31--halation--v3-orange.svg)](CHANGELOG-FORK.md)
+[![QEMU Verified](https://img.shields.io/badge/QEMU_11.1.1-Verified_(z8__unk%3D0%2C_panics%3D0)-brightgreen.svg)](CHANGELOG-FORK.md)
+[![Physical Camera](https://img.shields.io/badge/Physical_Z8_Hardware-NOT_Yet_Flashed_(false)-yellow.svg)](CHANGELOG-FORK.md)
+
+> [!WARNING]
+> **Fork Verification & Attribution Notice (`physical_camera_verified = false`)**
+> - This branch (**`SweetSourFox/fenestra-z8` → `feat/red-halation-per-np3`**) forks [`YCX81/fenestra-z8`](https://github.com/YCX81/fenestra-z8) (`z8-c311` at [`ee81d18`](https://github.com/YCX81/fenestra-z8/commit/ee81d1801940205261907556d4a2089361e65a97)), adding **Per-NP3 `hdf_style` slot persistence** (`1026427`), **Pre-LUT M2 Optical Red Halation (`style=3`, `63e6934`)**, and the **V3 Dual-Channel Spectral Halation reference patch (`z8_hdf_v3_halation.patch`)**.
+> - **All fork extensions are verified in QEMU 11.1.1 (full-system `z8-qemu` & AArch64 `qemu-aarch64`), Host ASan+UBSan, and Unicorn R-X ONLY — NOT yet tested on physical Nikon Z8 hardware.**
+> - Preserves upstream **`CC BY-NC-SA 4.0 + EXCEPTIONS.md`** (commercial photography explicitly allowed) and **`GPL-3.0-only`** (`layer0_provider.c`). Full-res neon test photos below are **CC BY 4.0** by `4300streetcar` via Wikimedia Commons (*Veggie Galaxy*, `8256×5504`; *Tainan Street Traffic*, `8234×5490`).
+
+---
+
+## SweetSourFox Fork Extensions: Pre-LUT Optical Red Halation & Per-NP3 `hdf_style`
+
+### 1. In-Camera Pipeline Architecture & Firmware Diff Surface
+
+```text
+Sensor / Raw NV16
+   │
+   ├─► [1. Pre-LUT Optical Red Halation]  (z8_hdf.c / z8_hdf_kernels.c, ARM64 NEON, style=3 / V3)
+   │      Runs optically BEFORE matte 3D/1D .cube roll-off suppresses highlights below the knee
+   │      Bypasses closed-source XM6 DSP via z8_xm6_bridge.c (100% open ARM64 C)
+   │
+   ├─► [2. 33³ .cube 3D LUT + Per-NP3 Recipe]  (FLMREC0/1.CFG, 832 B ExtCfgCtx.dma_buf, byte 7 hdf_style)
+   │      Restores matched halation style & grain automatically when switching NIKON/CUSTOMPC/*.NP3
+   │
+   └─► [3. Dynamic ZFG1 Silver-Halide Grain]  (luminance-only Y-plane; zero CbCr mutation)
+          Outputs simultaneously to LCD LiveView, EVF (layer0_provider.c) & 45.7 MP JPEG (z8_native_filmsim_photo.c)
+```
+
+### 2. Full-System `z8-qemu` (QEMU 11.1.1) Live-View Verification on Open-Access Z8 Night Neon
+
+| `Veggie Galaxy` + `CS800T_Night_V3_33.cube` (`lut_active=true`, `disp_sub=16`, `panics=0`) | `Tainan Night` + `CS800T_Night_V3_Cinema_33.cube` (`lut_active=true`, `disp_sub=16`, `panics=0`) |
+| :---: | :---: |
+| ![z8-qemu V3 Live Veggie Galaxy](docs/images/fork-z8-qemu-v3-live-veggie-galaxy.png) | ![z8-qemu V3 Live Tainan Night](docs/images/fork-z8-qemu-v3-live-tainan-night.png) |
+
+### 3. Optical Halation Evolution (`V1 M2` vs `V2` vs `V3` Dual-Channel Patch) & 45.7 MP 1:1 Crops
+
+![V1 vs V2 vs V3 6-Bar Spectral Halation Proof](docs/images/fork-v3-halation-6bar-spectral-proof.png)
+
+| Kernel / Patch | Pure Blue `dRGB` | Cyan Red Leak | Pure Green `dRGB` | Pure Red `dRGB` (`G/R` outer) | White Core→Skirt `G/R` | Target Patch |
+| :--- | :---: | :---: | :---: | :---: | :---: | :--- |
+| **V1 ARM64 (`style=3`, `63e6934`)** | `[25.84, 8.63, 0.18]` | `25.84 ADU` | `[27.62, 9.73, -0.17]` | `[27.62, 9.73, -0.17]` (`-0.0`) | `0.440 → 0.145` | Compiled in `feat/red-halation-per-np3` |
+| **V3 CS800T (`profile=0`, QEMU ARM64)** | **`[0.00, 0.00, 0.00]`** | **`0.06 ADU`** *(-99.8%)* | **`[0.08, 4.54, -0.07]`** | **`[33.68, 3.70, -0.29]`** (`0.057`) | **`0.578 → 0.227`** | [`docs/patches/z8_hdf_v3_halation.patch`](docs/patches/z8_hdf_v3_halation.patch) |
+
+| Full-Res `8256×5504` *Veggie Galaxy* — 1:1 Crops (CC BY 4.0 `4300streetcar`) | Full-Res `8234×5490` *Tainan Night* — 1:1 Crops (CC BY 4.0 `4300streetcar`) |
+| :---: | :---: |
+| ![45.7MP Veggie Galaxy 1:1 Neon Crops](docs/images/fork-v3-neon-1to1-veggie-galaxy.jpg) | ![45.7MP Tainan Night 1:1 Neon Crops](docs/images/fork-v3-neon-1to1-tainan-street.jpg) |
+
+### 4. Example Virtual Card Layout & Preset Pairing (Clean-Room Companion Studio)
+
+Download clean-room MIT `.NP3`, `33³ .cube` (with `< 2 MiB`, `33³` embedded `cube.c` guarantees), and empirical NPS `ZFG1` generator scripts from [`SweetSourFox/open-camera-color-studio`](https://github.com/SweetSourFox/open-camera-color-studio):
+
+```text
+<SD or CFexpress Card Root>/
+├── FENESTRA/
+│   ├── ZF_GRAIN.BIN                     # Built locally via MIT gen_opensource_zfg1.py / build_stock_zfg1_grain.py
+│   ├── FLMSIM0.CFG                      # Film grain strength/size + hdf_style=3 (Red Halation), hdf_level=1..3
+│   ├── FLMREC0.CFG                      # 776 B per-NP3 recipe table (byte 7 stores per-slot hdf_style)
+│   ├── FXPHOTO0.CFG                     # Active still/live 3D LUT pointer -> LUTS\V3\CS800T_Night_V3_33.cube
+│   └── LUTS/V3/
+│       ├── CS800T_Night_V3_33.cube
+│       ├── CS800T_Night_V3_Cinema_33.cube
+│       └── Harman_Phoenix_II_V3_33.cube
+└── NIKON/CUSTOMPC/
+    ├── CS800T_Night_V3.NP3              # Stock-compatible EXPEED 7 .NP3 (0310)
+    └── Vision3_500T_Night_V3.NP3
+```
+
+---
+
+## Upstream Base: Fenestra for Nikon Z8 (`C3.11`)
+
+`fenestra-z8` is the **Nikon Z8 (firmware C 3.11)** open-source firmware extension and SDK repository (upstream default branch: `z8-c311`, built on [WonderLantern/Fenestra](https://github.com/WonderLantern/Fenestra) and [XinmiaoZhao/NikonFirmwarePatch](https://github.com/XinmiaoZhao/NikonFirmwarePatch) `v0.5.1`).
 
 It spans three clearly organized tracks — centered on our latest **`V71.7-r31` No-Fenestra Pure EL1 (`C 4.16`)** flagship firmware (built directly on our physically camera-verified `V71.7-r25` `C 4.10` and `V71.7-r29` `C 4.14` baselines):
 
