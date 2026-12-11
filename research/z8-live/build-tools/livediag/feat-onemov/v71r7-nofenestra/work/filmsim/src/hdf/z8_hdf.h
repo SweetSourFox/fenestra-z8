@@ -28,10 +28,11 @@ enum z8_hdf_level {
 };
 
 enum z8_hdf_style {
-    Z8_HDF_STYLE_STANDARD   = 0, /* Standard: balanced Ricoh HDF highlight diffusion (default) */
-    Z8_HDF_STYLE_BLACK_MIST = 1, /* Black Mist: clean black shadows, crisp tight colorful halos */
-    Z8_HDF_STYLE_WHITE_MIST = 2, /* White Mist: dreamy wide low-contrast milky glow */
-    Z8_HDF_STYLE_COUNT      = 3
+    Z8_HDF_STYLE_STANDARD     = 0, /* Standard: balanced Ricoh HDF highlight diffusion (default) */
+    Z8_HDF_STYLE_BLACK_MIST   = 1, /* Black Mist: clean black shadows, crisp tight colorful halos */
+    Z8_HDF_STYLE_WHITE_MIST   = 2, /* White Mist: dreamy wide low-contrast milky glow */
+    Z8_HDF_STYLE_HALATION_RED = 3, /* Red Halation: CineStill-style cross-channel red/orange glow */
+    Z8_HDF_STYLE_COUNT        = 4
 };
 
 enum z8_hdf_format {

@@ -45,6 +45,9 @@
 #ifndef hdf_live_evf_s3_chroma_exact_masked
 #define hdf_live_evf_s3_chroma_exact_masked scalar_hdf_live_evf_s3_chroma_exact_masked
 #endif
+#ifndef hdf_live_build_halation_dy_row_256
+#define hdf_live_build_halation_dy_row_256 scalar_hdf_live_build_halation_dy_row_256
+#endif
 #endif
 
 /* BT.601 full-range integer coefficients (Q8) */
@@ -76,6 +79,10 @@ enum hdf_chroma_mode {
     HDF_CHROMA_420_ODD    = 2  /* NV12 odd row: average with stashed even dcb/dcr & commit */
 };
 
+/* Option flags for Z8_HDF_STYLE_HALATION_RED (packed in neutrality_q8 / level) */
+#define HDF_LIVE_OPT_HALATION_RED  (1U << 16)
+#define HDF_COMP_ADDITIVE_HALATION (1U << 8)
+
 typedef struct {
     uint32_t knee_q16;
     uint32_t quad_inv_span; /* Dynamic Q16 scale so highlight peak t_max stays ~977 (Standard=1490) */
@@ -83,6 +90,7 @@ typedef struct {
     uint32_t boost_core_q14;
     uint32_t ev_gain_q8;
     uint32_t neutrality_q8; /* 0..256 */
+    uint32_t halation_red;  /* 0=standard mist, 1=cross-channel red/orange halation */
 } hdf_extract_params;
 
 extern const uint16_t hdf_srgb_to_lin_u16[256];
@@ -202,6 +210,10 @@ void hdf_live_s2_blend_k_row_256(uint16_t *row0,
 void hdf_live_build_grid_y(const uint16_t *grid_r, const uint16_t *grid_g,
                            const uint16_t *grid_b, uint16_t *grid_y,
                            uint32_t total_cells);
+
+void hdf_live_build_halation_dy_row_256(const uint8_t *rin, const uint8_t *gin,
+                                        const uint8_t *rout, const uint8_t *gout,
+                                        uint16_t *dy_q5_out);
 
 uint32_t hdf_live_s3_check_schroma_mask(const uint16_t *gr, const uint16_t *gg,
                                         const uint16_t *gb, uint32_t y_check_mask);

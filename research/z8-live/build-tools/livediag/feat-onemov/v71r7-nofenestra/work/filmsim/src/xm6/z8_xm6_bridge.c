@@ -1846,6 +1846,9 @@ static int xm6_still_hdf_exec(struct z8_xm6_bridge *b, uint8_t xm6_mode,
     }
     uint8_t h_lvl = Z8_HDF_SPEC_LEVEL(hdf_level);
     uint8_t h_sty = Z8_HDF_SPEC_STYLE(hdf_level);
+    if (h_sty == Z8_HDF_STYLE_HALATION_RED) {
+        return Z8_XM6_STILL_FALLBACK_CLEAN;
+    }
     if (!width || !height || width > 8256U || height > 8256U || (width & 3U) != 0U ||
         y_stride < width || c_stride < width ||
         (fmt_code != Z8_XM6_FMT_NV16 && fmt_code != Z8_XM6_FMT_NV12) ||
@@ -2444,6 +2447,9 @@ int xm6_live_or_preview_hdf_begin_internal(struct z8_xm6_bridge *b, uint8_t xm6_
                         height >= 850U && height <= 856U && (height & 1U) == 0U);
     uint8_t h_lvl = Z8_HDF_SPEC_LEVEL(hdf_level);
     uint8_t h_sty = Z8_HDF_SPEC_STYLE(hdf_level);
+    if (h_sty == Z8_HDF_STYLE_HALATION_RED) {
+        return Z8_XM6_LIVE_FALLBACK;
+    }
     if (!y_cpu || !c_cpu || (!is_live_1024 && !is_evf_1280) ||
         y_stride < width || c_stride < width ||
         h_lvl < Z8_HDF_WEAK || h_lvl > Z8_HDF_STRONG || h_sty > Z8_HDF_STYLE_MAX) {

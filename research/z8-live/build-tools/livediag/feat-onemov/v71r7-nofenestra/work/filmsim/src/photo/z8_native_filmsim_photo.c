@@ -1291,6 +1291,7 @@ void z8_nfsp_worker(struct z8_native_filmsim_photo *p)
                 }
             }
         } else if (want_lut && have_1d_curves && try_xm6 && xops->still_rgblut &&
+                   !(want_hdf && p->cfg.hdf_style == Z8_HDF_STYLE_HALATION_RED) &&
                    xops->hw_ready(xm6, p->cfg.xm6_mode)) {
             /* V71.7 Stage 0 Fast Path: Full-frame 1D separable .cube LUT via XM6 Op12
              * out-of-place (source.dma -> shadow.dma), chaining Stage 1 HDF + Stage 2 Grain
@@ -1448,8 +1449,29 @@ void z8_nfsp_worker(struct z8_native_filmsim_photo *p)
     nfsp_flight(FX_Z8_FLIGHT_JPEG_GRADE_START, 0u, p->shot_seq,
                 (uint32_t)(want_lut | (want_hdf << 1) | (run_grain << 2)), (uint32_t)lut_is_1d);
 
-    /* V71.7 Stage 0: Apply 3D/fallback .cube LUT via SMP + NEON/Scalar (with 4 MiB cache)
-     * strictly BEFORE Stage 1 HDF & Stage 2 Grain. */
+    int ws_cpu_dirty = 0;
+    /* Red Halation (style=3) executes optically BEFORE 3D/1D .cube LUT so matte film-print
+     * highlight roll-off (e.g. CineStill 800T / 2383 white ~210) never suppresses the 44000 knee. */
+    if (want_lut && want_hdf && p->cfg.hdf_style == Z8_HDF_STYLE_HALATION_RED && nfsp_neon_allowed()) {
+        z8_filmsim_job hjob = p->job;
+        hjob.cfg.film_style = Z8_STYLE_OFF;
+        hjob.cfg.zf_intensity = 0u;
+        z8_filmsim_cfg_finalize(&hjob.cfg, p->cfg.seq);
+        uint32_t hstages = 0u;
+        hjob.stages_applied_out = &hstages;
+        ws_cpu_dirty = 1;
+        int hrc = z8_filmsim_apply_group(&hjob, p->workspace, ws_bytes);
+        if (hrc != Z8_FS_OK) {
+            p->kernel_result = hrc;
+            goto process_done;
+        }
+        for (uint32_t j = 0u; j < p->count; ++j) {
+            plane_hdf_done[j] = 1u;
+            plane_cpu_dirty[j] = 1u;
+        }
+    }
+
+    /* V71.7 Stage 0: Apply 3D/fallback .cube LUT via SMP + NEON/Scalar (with 4 MiB cache). */
     if (want_lut) {
         for (uint32_t j = 0u; j < p->count; ++j) {
             if (plane_lut_done[j]) {
@@ -1505,7 +1527,7 @@ void z8_nfsp_worker(struct z8_native_filmsim_photo *p)
                     uint32_t dt_us = 0u;
                     plane_cpu_dirty[j] = 0u;
 
-                    if (want_hdf) {
+                    if (want_hdf && !plane_hdf_done[j]) {
                         int hrc = can_fuse
                                       ? xops->still_hdf_fused(xm6, p->cfg.xm6_mode,
                                                               d->y_dma + yo, d->uv_dma + co,
@@ -1594,7 +1616,6 @@ void z8_nfsp_worker(struct z8_native_filmsim_photo *p)
         }
     }
 
-    int ws_cpu_dirty = 0;
     if (!filmsim_needed) {
         /* Pure Stage 0 LUT shot (or Grain requested without ZF_GRAIN.BIN) */
         if (want_lut) {

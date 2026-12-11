@@ -3495,6 +3495,22 @@ uint32_t layer0_render_bank(Layer0Ctx *s, const Stage *stage, const SourcePlanes
     int neon_allowed = v71r7_neon_sentinel_is_allowed();
     atomic_store_explicit(&s->metrics.neon_active, neon_allowed ? 1U : 0U, memory_order_relaxed);
 
+    Xm6FusedState fused;
+    memset(&fused, 0, sizeof(fused));
+    int xm6_hdf_used = 0;
+    int hal_pre_lut = (lut_active && wstate->active &&
+                       ((wstate->hdf_level >> 4U) & 0x3U) == 3U &&
+                       (wstate->hdf_level & 0x0FU) > 0U);
+    if (hal_pre_lut && !(stages_applied & V71R7_L0_STAGE_HDF)) {
+        uint32_t hrc = layer0_run_hdf_sync(s, &cancel, bank, bank_y, bank_uv, g, stage->ticket,
+                                           wops, has_wops, wstate, 0 /* ARM NEON only for Red Halation */,
+                                           0, want_lut_gen, cap_evidence, live_reused,
+                                           &stages_applied, &hdf_us, &xm6_hdf_used, NULL);
+        if (hrc != V71R7_L0_OK) {
+            return hrc;
+        }
+    }
+
     /* Stage 0: .cube 3D LUT via fast 4 MiB tagged cache (full frame 0..height). */
     if (lut_active && !(stages_applied & V71R7_L0_STAGE_LUT)) {
         uint32_t lrc = layer0_run_lut_rows(s, &cancel, bank_y, bank_uv, g, stage->ticket,
@@ -3510,13 +3526,7 @@ uint32_t layer0_render_bank(Layer0Ctx *s, const Stage *stage, const SourcePlanes
         l0_update_smp_telemetry(s, copy_smp, 1);
     }
 
-    /* Stage 1: Ricoh Optical HDF (XM6 Core 0 Slot 41 w/ fused Grain+Tee or ARM NEON fallback).
-     * V71.7-r19: Lift the r16 XM6 ban during 45MP still develop — XM6 Still executes in ~19 ms
-     * strips yielding Core 0 between strips, so LCD/sync attempts XM6 normally and skips slow
-     * ARM NEON HDF if XM6 AUTO is transiently busy while FX_Z8_LUT_IO_FRAME is held. */
-    Xm6FusedState fused;
-    memset(&fused, 0, sizeof(fused));
-    int xm6_hdf_used = 0;
+    /* Stage 1: Ricoh Optical HDF (XM6 Core 0 Slot 41 w/ fused Grain+Tee or ARM NEON fallback). */
     uint32_t rc = layer0_run_hdf_sync(s, &cancel, bank, bank_y, bank_uv, g, stage->ticket,
                                       wops, has_wops, wstate, 1 /* try_xm6_begin_finish */,
                                       0 /* xm6_already_attempted */,
@@ -4333,6 +4343,16 @@ static __attribute__((noinline)) uint32_t make_frame(Layer0Ctx *s, int lut_activ
         }
 
         uint64_t part2_start = l0_ticks();
+        if (rc == V71R7_L0_OK && eff_lut_active && lut_done_row == 0U &&
+            wstate->active && ((wstate->hdf_level >> 4U) & 0x3U) == 3U &&
+            (wstate->hdf_level & 0x0FU) > 0U && !(stages_applied & V71R7_L0_STAGE_HDF)) {
+            int dummy_xm6 = 0;
+            uint32_t pre_hdf_us = 0U;
+            rc = layer0_run_hdf_sync(s, &cancel, bank, bank_y, bank_uv, g, ticket,
+                                     wops, has_wops, wstate, 0, 0,
+                                     want_lut_gen, next_cap_evidence, 0,
+                                     &stages_applied, &pre_hdf_us, &dummy_xm6, NULL);
+        }
         if (rc == V71R7_L0_OK) {
             if (eff_lut_active && !(stages_applied & V71R7_L0_STAGE_LUT)) {
                 rc = layer0_run_lut_rows(s, &cancel, bank_y, bank_uv, g, ticket, wstate,

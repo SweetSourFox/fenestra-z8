@@ -188,11 +188,12 @@ enum Z8HdfLevel {
 };
 
 enum Z8HdfStyle {
-    Z8_HDF_STYLE_STANDARD   = 0U, /* Standard: balanced Ricoh HDF highlight diffusion (default) */
-    Z8_HDF_STYLE_BLACK_MIST = 1U, /* Black Mist: clean black shadows, crisp tight colorful halos */
-    Z8_HDF_STYLE_WHITE_MIST = 2U, /* White Mist: dreamy wide low-contrast milky glow */
-    Z8_HDF_STYLE_MAX        = 2U,
-    Z8_HDF_STYLE_COUNT      = 3U
+    Z8_HDF_STYLE_STANDARD     = 0U, /* Standard: balanced Ricoh HDF highlight diffusion (default) */
+    Z8_HDF_STYLE_BLACK_MIST   = 1U, /* Black Mist: clean black shadows, crisp tight colorful halos */
+    Z8_HDF_STYLE_WHITE_MIST   = 2U, /* White Mist: dreamy wide low-contrast milky glow */
+    Z8_HDF_STYLE_HALATION_RED = 3U, /* Red Halation: CineStill-style cross-channel red/orange glow */
+    Z8_HDF_STYLE_MAX          = 3U,
+    Z8_HDF_STYLE_COUNT        = 4U
 };
 
 /* Packed HDF (level, style) byte for Layer 0 / XM6 / Live shared-frame handshakes.
