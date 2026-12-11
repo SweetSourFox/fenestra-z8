@@ -394,6 +394,20 @@ _Static_assert(offsetof(Z8Np3Recipe, live_link) == 11U, "np3.live_link offset");
 _Static_assert(offsetof(Z8Np3Recipe, crc32) == 12U, "np3.crc32 offset");
 
 /* 8-byte compact slot entry inside FLMREC0/1.CFG (all-zero when unbound) */
+/* Z8Np3Recipe.flags bit layout (100% backward compatible: bits[2:1]=0 => Standard):
+ *   bit0:      Z8_NP3_RECIPE_FLAG_ENABLED (0x01)
+ *   bits[2:1]: hdf_style (0=Standard, 1=Black Mist, 2=White Mist, 3=Red Halation)
+ */
+#define Z8_NP3_RECIPE_HDF_STYLE_SHIFT 1U
+#define Z8_NP3_RECIPE_HDF_STYLE_MASK  (3U << Z8_NP3_RECIPE_HDF_STYLE_SHIFT)
+#define Z8_NP3_RECIPE_FLAGS_VALID     (Z8_NP3_RECIPE_FLAG_ENABLED | Z8_NP3_RECIPE_HDF_STYLE_MASK)
+
+static inline uint8_t z8_np3_recipe_hdf_style(const Z8Np3Recipe *r) {
+    if (!r) return (uint8_t)Z8_HDF_STYLE_STANDARD;
+    uint8_t s = (uint8_t)((r->flags & Z8_NP3_RECIPE_HDF_STYLE_MASK) >> Z8_NP3_RECIPE_HDF_STYLE_SHIFT);
+    return (s <= Z8_HDF_STYLE_MAX) ? s : (uint8_t)Z8_HDF_STYLE_STANDARD;
+}
+
 typedef struct {
     uint8_t flags;        /* 0: bit0 = Z8_NP3_RECIPE_FLAG_ENABLED; 0 = unbound (all fields 0) */
     uint8_t film_style;   /* 1: 0=OFF, 1=NIKON_ZF */
@@ -402,7 +416,7 @@ typedef struct {
     uint8_t zf_blur_mode; /* 4: 0=EXACT, 1=SHARP */
     uint8_t hdf_level;    /* 5: 0..3 */
     uint8_t live_link;    /* 6: 0..1 */
-    uint8_t reserved;     /* 7: Must be 0 */
+    uint8_t hdf_style;    /* 7: enum Z8HdfStyle (0=Standard legacy default .. 3=Red Halation) */
 } Z8Np3SlotEntry;
 
 _Static_assert(sizeof(Z8Np3SlotEntry) == Z8_NP3_ENTRY_BYTES,
@@ -519,7 +533,10 @@ static inline void z8_np3_recipe_finalize(Z8Np3Recipe *r) {
     }
     r->magic = Z8_NP3_RECIPE_MAGIC;
     r->version = (uint8_t)Z8_NP3_RECIPE_VERSION;
-    r->flags &= (uint8_t)Z8_NP3_RECIPE_FLAG_ENABLED;
+    r->flags &= (uint8_t)Z8_NP3_RECIPE_FLAGS_VALID;
+    if (!(r->flags & Z8_NP3_RECIPE_FLAG_ENABLED)) {
+        r->flags = 0U;
+    }
     if (r->zf_size < Z8_ZF_SIZE_MIN || r->zf_size > Z8_ZF_SIZE_MAX) {
         r->zf_size = (uint8_t)Z8_ZF_SIZE_DEFAULT;
     }
@@ -532,7 +549,10 @@ static inline int z8_np3_recipe_is_valid(const Z8Np3Recipe *r) {
     }
     if (r->magic != Z8_NP3_RECIPE_MAGIC ||
         r->version != Z8_NP3_RECIPE_VERSION ||
-        (r->flags & (uint8_t)(~Z8_NP3_RECIPE_FLAG_ENABLED)) != 0U) {
+        (r->flags & (uint8_t)(~Z8_NP3_RECIPE_FLAGS_VALID)) != 0U) {
+        return 0;
+    }
+    if (!(r->flags & Z8_NP3_RECIPE_FLAG_ENABLED) && r->flags != 0U) {
         return 0;
     }
     if (r->film_style > Z8_STYLE_NIKON_ZF ||
@@ -551,16 +571,14 @@ static inline int z8_np3_entry_is_valid(const Z8Np3SlotEntry *e) {
     if (!e) {
         return 0;
     }
-    if (e->reserved != 0U) {
-        return 0;
-    }
     if (e->flags == 0U) {
         return e->film_style == 0U &&
                e->zf_intensity == 0U &&
                e->zf_size == 0U &&
                e->zf_blur_mode == 0U &&
                e->hdf_level == 0U &&
-               e->live_link == 0U;
+               e->live_link == 0U &&
+               e->hdf_style == 0U;
     }
     if (e->flags != Z8_NP3_RECIPE_FLAG_ENABLED) {
         return 0;
@@ -571,7 +589,8 @@ static inline int z8_np3_entry_is_valid(const Z8Np3SlotEntry *e) {
            e->zf_size <= Z8_ZF_SIZE_MAX &&
            e->zf_blur_mode <= Z8_ZF_BLUR_SHARP &&
            e->hdf_level <= Z8_HDF_STRONG &&
-           e->live_link <= Z8_LIVE_LINK_ON;
+           e->live_link <= Z8_LIVE_LINK_ON &&
+           e->hdf_style <= Z8_HDF_STYLE_MAX;
 }
 
 static inline void z8_np3_recipe_to_entry(const Z8Np3Recipe *r, Z8Np3SlotEntry *out) {
@@ -585,7 +604,7 @@ static inline void z8_np3_recipe_to_entry(const Z8Np3Recipe *r, Z8Np3SlotEntry *
     out->zf_blur_mode = 0U;
     out->hdf_level = 0U;
     out->live_link = 0U;
-    out->reserved = 0U;
+    out->hdf_style = 0U;
     if (!r || !z8_np3_recipe_is_valid(r) || !(r->flags & Z8_NP3_RECIPE_FLAG_ENABLED)) {
         return;
     }
@@ -596,7 +615,7 @@ static inline void z8_np3_recipe_to_entry(const Z8Np3Recipe *r, Z8Np3SlotEntry *
     out->zf_blur_mode = r->zf_blur_mode;
     out->hdf_level = r->hdf_level;
     out->live_link = r->live_link;
-    out->reserved = 0U;
+    out->hdf_style = z8_np3_recipe_hdf_style(r);
 }
 
 static inline void z8_np3_entry_to_recipe(const Z8Np3SlotEntry *e, Z8Np3Recipe *out) {
@@ -613,7 +632,8 @@ static inline void z8_np3_entry_to_recipe(const Z8Np3SlotEntry *e, Z8Np3Recipe *
     out->hdf_level = (uint8_t)Z8_HDF_OFF;
     out->live_link = (uint8_t)Z8_LIVE_LINK_OFF;
     if (e && z8_np3_entry_is_valid(e) && (e->flags & Z8_NP3_RECIPE_FLAG_ENABLED)) {
-        out->flags = (uint8_t)Z8_NP3_RECIPE_FLAG_ENABLED;
+        uint8_t sty = (e->hdf_style <= Z8_HDF_STYLE_MAX) ? e->hdf_style : (uint8_t)Z8_HDF_STYLE_STANDARD;
+        out->flags = (uint8_t)(Z8_NP3_RECIPE_FLAG_ENABLED | (sty << Z8_NP3_RECIPE_HDF_STYLE_SHIFT));
         out->film_style = e->film_style;
         out->zf_intensity = e->zf_intensity;
         out->zf_size = e->zf_size;
@@ -658,6 +678,8 @@ static inline void z8_np3_recipe_from_cfg(const Z8FilmSimConfig *cfg, Z8Np3Recip
                                 : (uint8_t)Z8_ZF_BLUR_DEFAULT;
         out->hdf_level = (cfg->hdf_level <= Z8_HDF_STRONG) ? cfg->hdf_level : (uint8_t)Z8_HDF_OFF;
         out->live_link = (cfg->live_link <= Z8_LIVE_LINK_ON) ? cfg->live_link : (uint8_t)Z8_LIVE_LINK_OFF;
+        uint8_t hsty = (cfg->hdf_style <= Z8_HDF_STYLE_MAX) ? cfg->hdf_style : (uint8_t)Z8_HDF_STYLE_STANDARD;
+        out->flags = (uint8_t)(Z8_NP3_RECIPE_FLAG_ENABLED | (hsty << Z8_NP3_RECIPE_HDF_STYLE_SHIFT));
     }
     out->crc32 = z8_np3_recipe_crc32(out);
 }

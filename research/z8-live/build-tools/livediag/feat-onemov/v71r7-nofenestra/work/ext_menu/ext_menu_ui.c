@@ -149,6 +149,10 @@ static const ExtLabel4 k_fs_mode     = LABEL4("Apply Mode", "应用模式", "套
 static const ExtLabel4 k_fs_live     = LABEL4("Live Link", "实况视频联动", "實況影片聯動", "ライブ連動");
 static const ExtLabel4 k_fs_wysi     = LABEL4("Live View Preview", "取景实时预览", "取景即時預覽", "ライブプレビュー");
 static const ExtLabel4 k_fs_xm6      = LABEL4("XM6 Engine", "XM6 加速", "XM6 加速", "XM6 エンジン");
+static const ExtLabel4 k_fs_bind     = LABEL4("Bind Active NP3", "绑定当前优化校准", "綁定目前調控檔", "現在のPCに紐付け");
+static const ExtLabel4 k_fs_clear    = LABEL4("Clear Active NP3", "清除当前校准绑定", "清除目前調控綁定", "現在の紐付け解除");
+static const ExtLabel4 k_fs_bound    = LABEL4("Bound", "已绑定", "已綁定", "紐付済");
+static const ExtLabel4 k_fs_unbound  = LABEL4("Unbound", "未绑定", "未綁定", "未設定");
 static const ExtLabel4 k_fs_diag     = LABEL4("XM6 Self-Test", "XM6 硬件自检", "XM6 硬體自檢", "XM6 テスト");
 static const ExtLabel4 k_diag_run    = LABEL4("Run", "点击运行", "按 OK 執行", "実行");
 static const ExtLabel4 k_diag_busy   = LABEL4("Running...", "测试中...", "測試中...", "実行中...");
@@ -461,7 +465,7 @@ static uint32_t view_row_count(uint32_t view, const ExtSnapshot *s) {
     switch (view) {
     case VIEW_ROOT:    return 8u;
     case VIEW_LIVE:    return 7u;
-    case VIEW_FILMSIM: return 12u;
+    case VIEW_FILMSIM: return 14u;
     case VIEW_LUT:     return 8u;
     case VIEW_C64:     return 6u;
     case VIEW_SQ:      return 7u;
@@ -614,6 +618,8 @@ static void format_row(const ExtUiCtx *u, const ExtSnapshot *s, uint32_t row, ui
         else if (row == 8u) wb_kv_lbl(b, &k_fs_live, s->fs_cfg.live_link ? &k_on : &k_off, lang);
         else if (row == 9u) wb_kv_lbl(b, &k_fs_wysi, s->fs_cfg.wysiwyg_preview ? &k_on : &k_off, lang);
         else if (row == 10u) wb_kv_lbl(b, &k_fs_xm6, s->fs_cfg.xm6_mode ? &k_arm_only : &k_auto, lang);
+        else if (row == 11u) wb_kv_lbl(b, &k_fs_bind, s->fs_status.active_recipe_bound ? &k_fs_bound : &k_fs_unbound, lang);
+        else if (row == 12u) wb_cat_w(b, pick4(&k_fs_clear, lang));
         else {
             const ExtLabel4 *ds = (s->xm6_diag_state == Z8_NF_XM6_DIAG_RUNNING) ? &k_diag_busy :
                                   (s->xm6_diag_state == Z8_NF_XM6_DIAG_PASS)    ? &k_diag_pass :
@@ -986,6 +992,10 @@ int ext_menu_activate(void *action_arg) {
             c.xm6_mode = c.xm6_mode ? 0u : 1u;
             ext_cfg_apply_filmsim(&c);
         } else if (row == 11u) {
+            ext_cfg_request_action(Z8_NF_ACT_NP3_BIND);
+        } else if (row == 12u) {
+            ext_cfg_request_action(Z8_NF_ACT_NP3_CLEAR);
+        } else if (row == 13u) {
             ext_cfg_request_action(Z8_NF_ACT_XM6_DIAG);
         }
         break;

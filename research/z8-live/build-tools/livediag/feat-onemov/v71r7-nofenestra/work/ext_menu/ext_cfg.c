@@ -303,6 +303,11 @@ typedef struct {
     uint32_t fs_seq;
     uint8_t  fs_slot;
 
+    /* Per-NP3 recipe table (FLMREC0/1.CFG) dual-slot state */
+    Z8FilmSimRecipeTable rec_tbl;
+    uint32_t rec_seq;
+    uint8_t  rec_slot;
+
     /* LUT cached config + dual-slot state */
     ExtLutCfg lut_cfg;
     uint32_t lut_seq;
@@ -336,7 +341,7 @@ typedef struct {
     uint32_t sc_legal[2];
 
     /* 64B-aligned DMA scratch buffers */
-    uint8_t  dma_buf[128] __attribute__((aligned(64)));
+    uint8_t  dma_buf[832] __attribute__((aligned(64)));
     uint8_t  dir_buf[0x280] __attribute__((aligned(64)));
     void    *self_raw;
 } ExtCfgCtx;
@@ -902,6 +907,28 @@ static void load_all_configs(ExtCfgCtx *ctx, char drv) {
         (void)filmsim_runtime_service_call(Z8_FS_OP_SET, &ctx->fs_cfg, sizeof(ctx->fs_cfg), NULL, &rsz);
     }
 
+    /* 2b. Per-NP3 Recipes: FLMREC0.CFG / FLMREC1.CFG */
+    {
+        Z8FilmSimRecipeTable best;
+        z8_np3_table_init_empty(&best);
+        uint32_t best_seq = 0u, best_slot = 0u;
+        int found = 0;
+        for (uint32_t s = 0u; s < 2u; ++s) {
+            char p[64];
+            Z8FilmSimRecipeTable tmp;
+            uint32_t got = 0u;
+            make_fen_path(p, drv, s ? "FLMREC1.CFG" : "FLMREC0.CFG");
+            if (read_small_file(p, &tmp, sizeof(tmp), &got) && got == sizeof(tmp) &&
+                z8_np3_table_is_valid(&tmp) && (!found || tmp.seq > best_seq)) {
+                best = tmp; best_seq = tmp.seq; best_slot = s; found = 1;
+            }
+        }
+        ctx->rec_tbl = best;
+        ctx->rec_seq = best_seq;
+        ctx->rec_slot = (uint8_t)best_slot;
+        if (found) loaded_bits |= Z8_NF_SAVE_FLMREC;
+    }
+
     /* 3. 3D LUT gates: FXLUT0.CFG / FXLUT1.CFG */
     {
         ExtLutCfg best;
@@ -1156,6 +1183,43 @@ static void flush_dirty_saves(ExtCfgCtx *ctx) {
     if (dirty & Z8_NF_ACT_FLUSH_LP_LOG) {
         uint32_t rsz = 0u;
         (void)live_ipc_service_call(LP_OP_FLUSH_LOG, NULL, 0u, NULL, &rsz);
+    }
+
+    if (dirty & (Z8_NF_ACT_NP3_BIND | Z8_NF_ACT_NP3_CLEAR)) {
+        Z8FilmSimRecipeQuery q;
+        q.selector = Z8_NP3_SEL_ACTIVE_QUERY;
+        q.slot_index = Z8_NP3_SLOT_INVALID;
+        Z8FilmSimRecipeMsg cur;
+        memset(&cur, 0, sizeof(cur));
+        uint32_t csz = sizeof(cur);
+        if (filmsim_runtime_service_call(Z8_FS_OP_GET_RECIPE, &q, sizeof(q), &cur, &csz) == 0 &&
+            cur.slot_index < Z8_NP3_SLOT_COUNT) {
+            Z8FilmSimRecipeMsg msg;
+            msg.selector = cur.selector;
+            msg.slot_index = cur.slot_index;
+            if (dirty & Z8_NF_ACT_NP3_CLEAR) {
+                z8_np3_entry_to_recipe(NULL, &msg.recipe);
+            } else {
+                z8_np3_recipe_from_cfg(&ctx->fs_cfg, &msg.recipe);
+            }
+            uint32_t rsz = 0u;
+            if (filmsim_runtime_service_call(Z8_FS_OP_SET_RECIPE, &msg, sizeof(msg), NULL, &rsz) == 0) {
+                Z8Np3SlotEntry ent;
+                z8_np3_recipe_to_entry(&msg.recipe, &ent);
+                ctx->rec_tbl.entries[cur.slot_index] = ent;
+                ctx->rec_seq++;
+                z8_np3_table_finalize(&ctx->rec_tbl, ctx->rec_seq);
+                uint32_t ns = ctx->rec_slot ^ 1u;
+                char p[64];
+                make_fen_path(p, drv, ns ? "FLMREC1.CFG" : "FLMREC0.CFG");
+                if (write_small_file(ctx, p, &ctx->rec_tbl, sizeof(ctx->rec_tbl))) {
+                    ctx->rec_slot = (uint8_t)ns;
+                    __atomic_fetch_add(&c->cfg_saves_ok, 1u, __ATOMIC_RELAXED);
+                } else {
+                    __atomic_fetch_add(&c->cfg_saves_err, 1u, __ATOMIC_RELAXED);
+                }
+            }
+        }
     }
 }
 

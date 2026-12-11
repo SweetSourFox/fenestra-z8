@@ -777,6 +777,7 @@ static void filmsim_cfg_from_recipe(const Z8Np3Recipe *r, uint8_t apply_mode,
                            ? r->zf_size : (uint8_t)Z8_ZF_SIZE_DEFAULT;
         out->zf_blur_mode = r->zf_blur_mode;
         out->hdf_level = r->hdf_level;
+        out->hdf_style = z8_np3_recipe_hdf_style(r);
         out->live_link = r->live_link;
     }
     z8_filmsim_cfg_finalize(out, seq);

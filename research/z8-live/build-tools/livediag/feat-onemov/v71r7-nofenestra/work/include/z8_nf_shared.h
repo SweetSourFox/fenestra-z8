@@ -65,6 +65,8 @@
 #define Z8_NF_ACT_FLUSH_LP_LOG   (1u << 10)
 #define Z8_NF_SAVE_FLMREC        (1u << 11)
 #define Z8_NF_SAVE_SQ            (1u << 12)
+#define Z8_NF_ACT_NP3_BIND       (1u << 13)
+#define Z8_NF_ACT_NP3_CLEAR      (1u << 14)
 
 /* C64 status codes */
 #define Z8_NF_C64_IDLE           0u
