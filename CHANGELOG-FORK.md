@@ -6,6 +6,20 @@ Native fork of [`YCX81/fenestra-z8`](https://github.com/YCX81/fenestra-z8) (`z8-
 
 ---
 
+## [`v71.7-r31-halation-v5.2`] - 2026-12-13
+
+### Added & Compiled Directly into `v71r7-nofenestra` (`Build ID 0x4f732c06`)
+- **Halation V5.2 Real-Film 35mm Multi-Scale PSF Kernel (`work/filmsim/src/hdf/z8_hdf_v52_halation.h`, `.ext_menu.halv5`)**:
+  - Empirical 35mm CineStill 800T PSF fit (`4K PSF 50% @ 0.90%W`, `10% @ 2.70%W`, `6%W = 0.00 ADU`) with cobalt-blue protection (`B_shift=+0.18`), continuous driver + quadratic boost + cubic bright-highlight knee, and `z8_hdf.c` dispatch for NV16 still (`z8_hdf_apply_styled`) and NV12 LiveView (`z8_hdf_live_nv12_1024_ex`, `z8_hdf_live_nv12_1280_ex`).
+  - Zero `.data`/`.bss` (`Stage 0 EXACT MATCH`, `.ext_menu = 0x2c3e8 <= 0x32000`, `.filmsim = 0x27ce0 <= 0x28000`).
+  - Bit-exact ARM64 vs Host verification (`z8_arm64_sooc_runner_v5` @ `0x409b0000` vs `z8_halation_v5_host` → `Y=True, UV=True`; `1024×682` in `0.221 s` on `qemu-aarch64`).
+- **Shadow-Weighted Negative Film Grain V2 (`z8_zf_grain.c` + `live_scale_neon.c`)**:
+  - Replaces highlight-heavy grain bias with a negative-print shadow-weighted luminance envelope peaking in shadows/midtones (~12% luma) and tapering softly over clipped highlights across both 45.7 MP SOOC JPEG and EXPEED 7 LiveView.
+- **Full-System `z8-qemu` (QEMU 11.1.1) 4-Session Real-Machine Verification (`z8_unk=0`, `panics=0`, `err_nz=false`)**:
+  - Verified `veggie_v62_hal_off` (`grades=18, disp_sub=17`), `veggie_v62_hal_v52` (`grades=4, disp_sub=3`, `max_dR=+125.0 ADU`, `p995_dR=+50.0 ADU`, `deep_sky_mean_abs_dR=3.62 ADU`), `tainan_v62_hal_v52` (`grades=3, disp_sub=3`, cobalt blue preserved), and `veggie_v62_2383_hal_v52` (`grades=4, disp_sub=3`, 2383 Print LUT).
+- **Updated Bilingual Docs & Visual Proofs**:
+  - Refreshed [`README.md`](README.md), [`README.zh-CN.md`](README.zh-CN.md), and `docs/images/fork-v52-*` screenshots + 45.7 MP comparison plates, synced with [`SweetSourFox/open-camera-color-studio` `v3.2.3`](https://github.com/SweetSourFox/open-camera-color-studio).
+
 ## [`v71.7-r31-halation-v3`] - 2026-12-12
 
 ### Added & Verified

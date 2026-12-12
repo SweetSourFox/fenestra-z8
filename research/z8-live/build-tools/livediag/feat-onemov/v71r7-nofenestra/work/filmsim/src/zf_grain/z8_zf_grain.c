@@ -385,16 +385,21 @@ static void prepare_scratch_tables(ZfGrainScratch *sc, const int16_t *map_a,
         sc->idx_lut[k] = sc->idx_lut[k - ZF_GRAIN_IDX_PERIOD];
     }
 
-    /* 3. Q6 piecewise-linear shadow/highlight attenuation LUT [0..64]. */
-    uint32_t k_lo = p->knee_lo;
-    uint32_t k_hi = p->knee_hi;
+    /* 3. Shadow-weighted color negative film grain envelope (V2: peak in thin Y=20..65 shadows,
+     *    smooth decay into dense Y>=170 highlights -> ~11.5x shadow/highlight ratio). */
+    (void)p;
     for (uint32_t yv = 0U; yv < 256U; ++yv) {
-        uint32_t t = 64U;
-        if (k_lo > 0U && yv < k_lo) {
-            t = (yv << 6) / k_lo;
-        }
-        if (k_hi < 255U && yv > k_hi) {
-            t = ((255U - yv) << 6) / (255U - k_hi);
+        uint32_t t;
+        if (yv == 0U) {
+            t = 0U;
+        } else if (yv < 20U) {
+            t = (yv * 64U + 10U) / 20U;
+        } else if (yv <= 65U) {
+            t = 64U;
+        } else if (yv < 170U) {
+            t = 6U + ((170U - yv) * 58U + 52U) / 105U;
+        } else {
+            t = 5U;
         }
         sc->tone_lut[yv] = (uint8_t)t;
     }

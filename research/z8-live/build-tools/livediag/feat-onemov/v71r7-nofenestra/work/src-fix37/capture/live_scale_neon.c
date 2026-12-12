@@ -179,13 +179,12 @@ static inline void ls_stnp64(uint8_t *p, uint8x16_t v0, uint8x16_t v1,
                      :: "w"(v0), "w"(v1), "w"(v2), "w"(v3), "r"(p) : "memory");
 }
 
-/* Core 16-pixel silver-halide grain apply (matches z8_zf_grain_live_apply_tile_y bit-for-bit):
- * tone(y) = min(min(2*y, 2*(255-y)), 64), delta = srshr(g * tone, 6), out = clamp(y + delta, 0..255). */
+/* Core 16-pixel shadow-weighted negative film grain apply (NegGrain V2):
+ * Shadow-peaked at Y=32..64 (t=64), decaying smoothly to zero highlight snow for Y >= 192. */
 static inline uint8x16_t ls_grain_apply16(uint8x16_t y, int8x16_t g, uint8x16_t v64)
 {
-    uint8x16_t inv = vmvnq_u8(y);
     uint8x16_t lo  = vqaddq_u8(y, y);
-    uint8x16_t hi  = vqaddq_u8(inv, inv);
+    uint8x16_t hi  = vshrq_n_u8(vqsubq_u8(vdupq_n_u8(192u), y), 1);
     int8x16_t  t   = vreinterpretq_s8_u8(vminq_u8(vminq_u8(lo, hi), v64));
     int16x8_t  plo = vrshrq_n_s16(vmull_s8(vget_low_s8(g), vget_low_s8(t)), 6);
     int16x8_t  phi = vrshrq_n_s16(vmull_high_s8(g, t), 6);
@@ -197,9 +196,8 @@ static inline uint8x16_t ls_grain_apply16(uint8x16_t y, int8x16_t g, uint8x16_t 
 
 static inline uint8_t ls_grain_apply_scalar(uint8_t y, int8_t g)
 {
-    unsigned inv = 255u - (unsigned)y;
     unsigned lo = (unsigned)y * 2u;
-    unsigned hi = inv * 2u;
+    unsigned hi = (y < 192u) ? ((192u - (unsigned)y) >> 1) : 0u;
     unsigned t = lo < hi ? lo : hi;
     if (t > 64u) {
         t = 64u;

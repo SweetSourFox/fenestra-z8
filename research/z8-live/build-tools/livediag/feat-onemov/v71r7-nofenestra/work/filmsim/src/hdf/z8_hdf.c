@@ -5,6 +5,7 @@
  */
 #include "z8_hdf.h"
 #include "z8_hdf_kernels.h"
+#include "z8_hdf_v52_halation.h"
 
 #define HDF_GRID_MAX_DIM   344U
 #define HDF_GRID_MAX_STRIDE 352U
@@ -429,6 +430,25 @@ int z8_hdf_apply_styled(const z8_hdf_job *job, uint32_t style,
     int rc = validate_job(job, optics, workspace, workspace_bytes, &source_idx);
     if (rc != Z8_HDF_OK) return rc;
     if (is_cancelled(job)) return Z8_HDF_CANCELLED;
+
+    /* V5.2 Real-Film PSF-Calibrated Optical Red Halation (lives in .ext_menu.halv5) */
+    if (style == Z8_HDF_STYLE_HALATION_RED && !job->monochrome) {
+        for (uint32_t pi = 0U; pi < job->count; ++pi) {
+            const z8_hdf_plane *pl = &job->planes[pi];
+            int hrc = z8_halation_v52_apply_strided(
+                pl->y, pl->y_stride,
+                pl->c, pl->c_stride,
+                pl->width, pl->height,
+                (pl->format == Z8_HDF_YCBCR420) ? 1U : 0U,
+                0U, job->level,
+                job->cancelled, job->cancel_context,
+                workspace);
+            if (hrc == 2) return (pi > 0U) ? Z8_HDF_CANCELLED_DIRTY : Z8_HDF_CANCELLED;
+            if (hrc == 3) return Z8_HDF_CANCELLED_DIRTY;
+            if (hrc != 0) return Z8_HDF_E_ARGUMENT;
+        }
+        return Z8_HDF_OK;
+    }
 
     HdfWorkspace *ws = (HdfWorkspace *)workspace;
     const z8_hdf_plane *src = &job->planes[source_idx];
@@ -952,6 +972,15 @@ int z8_hdf_live_nv12_1024_ex(uint8_t *y, uint32_t y_stride,
         return Z8_HDF_CANCELLED;
     }
 
+    if (style == Z8_HDF_STYLE_HALATION_RED && !monochrome) {
+        int hrc = z8_halation_v52_apply_strided(
+            y, y_stride, c, c_stride, HDF_LIVE_W, height, 1U, 0U,
+            level, cancelled, cancel_ctx, workspace);
+        if (hrc == 2) return Z8_HDF_CANCELLED;
+        if (hrc == 3) return Z8_HDF_CANCELLED_DIRTY;
+        return (hrc == 0) ? Z8_HDF_OK : Z8_HDF_E_ARGUMENT;
+    }
+
     LiveHdfWs *ws = (LiveHdfWs *)workspace;
     const HdfLevelPreset *pr = &hdf_presets[level];
     const HdfStylePreset *sp = &hdf_style_presets[style];
@@ -1352,6 +1381,15 @@ int z8_hdf_live_nv12_1280_ex(uint8_t *y, uint32_t y_stride,
     }
     if (live_is_cancelled(cancelled, cancel_ctx)) {
         return Z8_HDF_CANCELLED;
+    }
+
+    if (style == Z8_HDF_STYLE_HALATION_RED && !monochrome) {
+        int hrc = z8_halation_v52_apply_strided(
+            y, y_stride, c, c_stride, HDF_EVF_W, height, 1U, 0U,
+            level, cancelled, cancel_ctx, workspace);
+        if (hrc == 2) return Z8_HDF_CANCELLED;
+        if (hrc == 3) return Z8_HDF_CANCELLED_DIRTY;
+        return (hrc == 0) ? Z8_HDF_OK : Z8_HDF_E_ARGUMENT;
     }
 
     LiveHdfWs *ws = (LiveHdfWs *)workspace;
