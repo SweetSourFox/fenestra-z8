@@ -145,7 +145,8 @@ static const ExtLabel4 k_fs_hdf_sty  = LABEL4("HDF Style", "光学柔焦风格",
 static const ExtLabel4 k_hdf_std     = LABEL4("Standard", "标准", "標準", "標準");
 static const ExtLabel4 k_hdf_bm      = LABEL4("Black Mist", "黑柔 (通透)", "黑柔 (通透)", "ブラックミスト");
 static const ExtLabel4 k_hdf_wm      = LABEL4("White Mist", "白柔 (柔雾)", "白柔 (柔和)", "ホワイトミスト");
-static const ExtLabel4 k_hdf_hal     = LABEL4("Red Halation", "红色光晕", "紅色光暈", "赤ハレーション");
+static const ExtLabel4 k_hdf_hal     = LABEL4("Halation Real", "红晕·写实", "紅暈·寫實", "ハレ実写");
+static const ExtLabel4 k_hdf_aura    = LABEL4("Halation Aura", "红晕·电影", "紅暈·電影", "ハレ映画");
 static const ExtLabel4 k_fs_mode     = LABEL4("Apply Mode", "应用模式", "套用模式", "適用モード");
 static const ExtLabel4 k_fs_live     = LABEL4("Live Link", "实况视频联动", "實況影片聯動", "ライブ連動");
 static const ExtLabel4 k_fs_wysi     = LABEL4("Live View Preview", "取景实时预览", "取景即時預覽", "ライブプレビュー");
@@ -612,9 +613,10 @@ static void format_row(const ExtUiCtx *u, const ExtSnapshot *s, uint32_t row, ui
                                   (s->fs_cfg.hdf_level == 3u) ? &k_strong : &k_off;
             wb_kv_lbl(b, &k_fs_hdf, hl, lang);
         } else if (row == 6u) {
-            const ExtLabel4 *hs = (s->fs_cfg.hdf_style == Z8_HDF_STYLE_BLACK_MIST)   ? &k_hdf_bm :
-                                  (s->fs_cfg.hdf_style == Z8_HDF_STYLE_WHITE_MIST)   ? &k_hdf_wm :
-                                  (s->fs_cfg.hdf_style == Z8_HDF_STYLE_HALATION_RED) ? &k_hdf_hal : &k_hdf_std;
+            const ExtLabel4 *hs = (s->fs_cfg.hdf_style == Z8_HDF_STYLE_BLACK_MIST)    ? &k_hdf_bm :
+                                  (s->fs_cfg.hdf_style == Z8_HDF_STYLE_WHITE_MIST)    ? &k_hdf_wm :
+                                  (s->fs_cfg.hdf_style == Z8_HDF_STYLE_HALATION_RED)  ? &k_hdf_hal :
+                                  (s->fs_cfg.hdf_style == Z8_HDF_STYLE_HALATION_AURA) ? &k_hdf_aura : &k_hdf_std;
             wb_kv_lbl(b, &k_fs_hdf_sty, hs, lang);
         } else if (row == 7u) wb_kv_lbl(b, &k_fs_mode, s->fs_cfg.apply_mode ? &k_per_np3 : &k_global, lang);
         else if (row == 8u) wb_kv_lbl(b, &k_fs_live, s->fs_cfg.live_link ? &k_on : &k_off, lang);

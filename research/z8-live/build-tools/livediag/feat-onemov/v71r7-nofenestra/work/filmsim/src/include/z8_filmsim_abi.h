@@ -188,12 +188,13 @@ enum Z8HdfLevel {
 };
 
 enum Z8HdfStyle {
-    Z8_HDF_STYLE_STANDARD     = 0U, /* Standard: balanced Ricoh HDF highlight diffusion (default) */
-    Z8_HDF_STYLE_BLACK_MIST   = 1U, /* Black Mist: clean black shadows, crisp tight colorful halos */
-    Z8_HDF_STYLE_WHITE_MIST   = 2U, /* White Mist: dreamy wide low-contrast milky glow */
-    Z8_HDF_STYLE_HALATION_RED = 3U, /* Red Halation: CineStill-style cross-channel red/orange glow */
-    Z8_HDF_STYLE_MAX          = 3U,
-    Z8_HDF_STYLE_COUNT        = 4U
+    Z8_HDF_STYLE_STANDARD      = 0U, /* Standard: balanced Ricoh HDF highlight diffusion (default) */
+    Z8_HDF_STYLE_BLACK_MIST    = 1U, /* Black Mist: clean black shadows, crisp tight colorful halos */
+    Z8_HDF_STYLE_WHITE_MIST    = 2U, /* White Mist: dreamy wide low-contrast milky glow */
+    Z8_HDF_STYLE_HALATION_RED  = 3U, /* Halation Real: CS800T Strict Photoreal */
+    Z8_HDF_STYLE_HALATION_AURA = 4U, /* Halation Aura: CS800T Cinematic Aura (1.5x skirt) */
+    Z8_HDF_STYLE_MAX           = 4U,
+    Z8_HDF_STYLE_COUNT         = 5U
 };
 
 /* Packed HDF (level, style) byte for Layer 0 / XM6 / Live shared-frame handshakes.
@@ -395,12 +396,12 @@ _Static_assert(offsetof(Z8Np3Recipe, live_link) == 11U, "np3.live_link offset");
 _Static_assert(offsetof(Z8Np3Recipe, crc32) == 12U, "np3.crc32 offset");
 
 /* 8-byte compact slot entry inside FLMREC0/1.CFG (all-zero when unbound) */
-/* Z8Np3Recipe.flags bit layout (100% backward compatible: bits[2:1]=0 => Standard):
+/* Z8Np3Recipe.flags bit layout (100% backward compatible: bits[3:1]=0 => Standard):
  *   bit0:      Z8_NP3_RECIPE_FLAG_ENABLED (0x01)
- *   bits[2:1]: hdf_style (0=Standard, 1=Black Mist, 2=White Mist, 3=Red Halation)
+ *   bits[3:1]: hdf_style (0=Standard..3=Halation Real, 4=Halation Aura)
  */
 #define Z8_NP3_RECIPE_HDF_STYLE_SHIFT 1U
-#define Z8_NP3_RECIPE_HDF_STYLE_MASK  (3U << Z8_NP3_RECIPE_HDF_STYLE_SHIFT)
+#define Z8_NP3_RECIPE_HDF_STYLE_MASK  (7U << Z8_NP3_RECIPE_HDF_STYLE_SHIFT)
 #define Z8_NP3_RECIPE_FLAGS_VALID     (Z8_NP3_RECIPE_FLAG_ENABLED | Z8_NP3_RECIPE_HDF_STYLE_MASK)
 
 static inline uint8_t z8_np3_recipe_hdf_style(const Z8Np3Recipe *r) {

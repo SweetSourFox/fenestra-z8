@@ -3499,7 +3499,7 @@ uint32_t layer0_render_bank(Layer0Ctx *s, const Stage *stage, const SourcePlanes
     memset(&fused, 0, sizeof(fused));
     int xm6_hdf_used = 0;
     int hal_pre_lut = (lut_active && wstate->active &&
-                       ((wstate->hdf_level >> 4U) & 0x3U) == 3U &&
+                       ((wstate->hdf_level >> 4U) & 0x0FU) >= 3U &&
                        (wstate->hdf_level & 0x0FU) > 0U);
     if (hal_pre_lut && !(stages_applied & V71R7_L0_STAGE_HDF)) {
         uint32_t hrc = layer0_run_hdf_sync(s, &cancel, bank, bank_y, bank_uv, g, stage->ticket,
@@ -3914,7 +3914,8 @@ static __attribute__((noinline)) uint32_t make_frame(Layer0Ctx *s, int lut_activ
                            ((uint32_t)((wstate->hdf_level >> 4U) & 3U) << 29) |
                            ((uint32_t)(lut_active != 0) << 28) |
                            ((uint32_t)(wstate->active != 0U) << 27) |
-                           ((uint32_t)(wstate->hdf_level & 7U) << 24) |
+                           ((uint32_t)((wstate->hdf_level >> 6U) & 1U) << 26) |
+                           ((uint32_t)(wstate->hdf_level & 3U) << 24) |
                            ((uint32_t)(wstate->zf_intensity & 15U) << 20) |
                            ((uint32_t)(wstate->xm6_mode & 3U) << 18) |
                            ((uint32_t)(wstate->monochrome & 1U) << 17) |

@@ -5,7 +5,16 @@
  */
 #include "z8_hdf.h"
 #include "z8_hdf_kernels.h"
-#include "z8_hdf_v52_halation.h"
+
+typedef void (*Z8HdfSmpStripeFn)(void *ctx, uint32_t row_begin, uint32_t row_end, unsigned worker_idx);
+int v71r7_smp_ensure_started(void);
+int v71r7_smp_run_stripes_copy(uint64_t helper_owner, uint32_t total_rows,
+                               uint32_t stripe_rows, Z8HdfSmpStripeFn fn,
+                               const void *ctx_src, size_t ctx_bytes,
+                               unsigned caller_hb_slot);
+
+#define HZ6_HAVE_SMP 1
+#include "z8_hdf_v6_halation.h"
 
 #define HDF_GRID_MAX_DIM   344U
 #define HDF_GRID_MAX_STRIDE 352U
@@ -77,13 +86,21 @@ static const HdfStylePreset hdf_style_presets[Z8_HDF_STYLE_COUNT] = {
         { 0U, 0U, 0U },
         { { 0U, 0U, 0U }, { 92U, 100U, 64U }, { 76U, 104U, 76U }, { 60U, 106U, 90U } }
     },
-    /* 3: Red Halation (CineStill-style high-knee wide red outer halo, zero base fog) */
+    /* 3: Red Halation Real (fallback metadata; main path uses V6) */
     {
         44000U, 2976U, 256U, 210U,
         4U, 6U,
         4U, 5U, 6U, 6U,
         { 0U, 0U, 0U },
         { { 0U, 0U, 0U }, { 80U, 104U, 72U }, { 68U, 108U, 80U }, { 56U, 110U, 90U } }
+    },
+    /* 4: Red Halation Aura (fallback metadata; main path uses V6) */
+    {
+        44000U, 2976U, 256U, 210U,
+        4U, 6U,
+        4U, 5U, 6U, 6U,
+        { 0U, 0U, 0U },
+        { { 0U, 0U, 0U }, { 56U, 100U, 100U }, { 48U, 96U, 112U }, { 40U, 96U, 120U } }
     }
 };
 
@@ -431,16 +448,17 @@ int z8_hdf_apply_styled(const z8_hdf_job *job, uint32_t style,
     if (rc != Z8_HDF_OK) return rc;
     if (is_cancelled(job)) return Z8_HDF_CANCELLED;
 
-    /* V5.2 Real-Film PSF-Calibrated Optical Red Halation (lives in .ext_menu.halv5) */
-    if (style == Z8_HDF_STYLE_HALATION_RED && !job->monochrome) {
+    /* V6 Real-Film Physical Halation: Style 3 = Strict Photoreal, Style 4 = Cinematic Aura */
+    if ((style == Z8_HDF_STYLE_HALATION_RED || style == Z8_HDF_STYLE_HALATION_AURA) && !job->monochrome) {
+        uint32_t hal_prof = (style == Z8_HDF_STYLE_HALATION_AURA) ? 2U : 0U;
         for (uint32_t pi = 0U; pi < job->count; ++pi) {
             const z8_hdf_plane *pl = &job->planes[pi];
-            int hrc = z8_halation_v52_apply_strided(
+            int hrc = z8_halation_v6_apply_strided(
                 pl->y, pl->y_stride,
                 pl->c, pl->c_stride,
                 pl->width, pl->height,
                 (pl->format == Z8_HDF_YCBCR420) ? 1U : 0U,
-                0U, job->level,
+                hal_prof, job->level, 0U,
                 job->cancelled, job->cancel_context,
                 workspace);
             if (hrc == 2) return (pi > 0U) ? Z8_HDF_CANCELLED_DIRTY : Z8_HDF_CANCELLED;
@@ -972,10 +990,11 @@ int z8_hdf_live_nv12_1024_ex(uint8_t *y, uint32_t y_stride,
         return Z8_HDF_CANCELLED;
     }
 
-    if (style == Z8_HDF_STYLE_HALATION_RED && !monochrome) {
-        int hrc = z8_halation_v52_apply_strided(
-            y, y_stride, c, c_stride, HDF_LIVE_W, height, 1U, 0U,
-            level, cancelled, cancel_ctx, workspace);
+    if ((style == Z8_HDF_STYLE_HALATION_RED || style == Z8_HDF_STYLE_HALATION_AURA) && !monochrome) {
+        uint32_t hal_prof = (style == Z8_HDF_STYLE_HALATION_AURA) ? 2U : 0U;
+        int hrc = z8_halation_v6_apply_strided(
+            y, y_stride, c, c_stride, HDF_LIVE_W, height, 1U, hal_prof,
+            level, 1U, cancelled, cancel_ctx, workspace);
         if (hrc == 2) return Z8_HDF_CANCELLED;
         if (hrc == 3) return Z8_HDF_CANCELLED_DIRTY;
         return (hrc == 0) ? Z8_HDF_OK : Z8_HDF_E_ARGUMENT;
@@ -1133,8 +1152,6 @@ int z8_hdf_live_nv12_1024_ex(uint8_t *y, uint32_t y_stride,
 }
 
 /* ---- V71.7-r4/r5 EVF Fast Optical HDF (1280x{850,852,854,856} NV12) ----- */
-
-typedef void (*Z8HdfSmpStripeFn)(void *ctx, uint32_t row_begin, uint32_t row_end, unsigned worker_idx);
 
 /* Weak default stubs for standalone host builds; strongly overridden by lut_core/smp.c in EL1 */
 __attribute__((weak)) int v71r7_smp_ensure_started(void)
@@ -1383,10 +1400,11 @@ int z8_hdf_live_nv12_1280_ex(uint8_t *y, uint32_t y_stride,
         return Z8_HDF_CANCELLED;
     }
 
-    if (style == Z8_HDF_STYLE_HALATION_RED && !monochrome) {
-        int hrc = z8_halation_v52_apply_strided(
-            y, y_stride, c, c_stride, HDF_EVF_W, height, 1U, 0U,
-            level, cancelled, cancel_ctx, workspace);
+    if ((style == Z8_HDF_STYLE_HALATION_RED || style == Z8_HDF_STYLE_HALATION_AURA) && !monochrome) {
+        uint32_t hal_prof = (style == Z8_HDF_STYLE_HALATION_AURA) ? 2U : 0U;
+        int hrc = z8_halation_v6_apply_strided(
+            y, y_stride, c, c_stride, HDF_EVF_W, height, 1U, hal_prof,
+            level, 1U, cancelled, cancel_ctx, workspace);
         if (hrc == 2) return Z8_HDF_CANCELLED;
         if (hrc == 3) return Z8_HDF_CANCELLED_DIRTY;
         return (hrc == 0) ? Z8_HDF_OK : Z8_HDF_E_ARGUMENT;

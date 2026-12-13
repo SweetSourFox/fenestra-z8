@@ -5,6 +5,8 @@
  * Scalar C11 (-DHDF_SCALAR) and AArch64 NEON produce 100% bit-for-bit identical results.
  */
 #include "z8_hdf_kernels.h"
+#define HZ6_KERNELS_IMPL 1
+#include "z8_hdf_v6_halation_kernels.h"
 
 #if HDF_NEON
 #include <arm_neon.h>

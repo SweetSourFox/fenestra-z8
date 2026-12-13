@@ -1291,7 +1291,8 @@ void z8_nfsp_worker(struct z8_native_filmsim_photo *p)
                 }
             }
         } else if (want_lut && have_1d_curves && try_xm6 && xops->still_rgblut &&
-                   !(want_hdf && p->cfg.hdf_style == Z8_HDF_STYLE_HALATION_RED) &&
+                   !(want_hdf && (p->cfg.hdf_style == Z8_HDF_STYLE_HALATION_RED ||
+                                  p->cfg.hdf_style == Z8_HDF_STYLE_HALATION_AURA)) &&
                    xops->hw_ready(xm6, p->cfg.xm6_mode)) {
             /* V71.7 Stage 0 Fast Path: Full-frame 1D separable .cube LUT via XM6 Op12
              * out-of-place (source.dma -> shadow.dma), chaining Stage 1 HDF + Stage 2 Grain
@@ -1452,7 +1453,10 @@ void z8_nfsp_worker(struct z8_native_filmsim_photo *p)
     int ws_cpu_dirty = 0;
     /* Red Halation (style=3) executes optically BEFORE 3D/1D .cube LUT so matte film-print
      * highlight roll-off (e.g. CineStill 800T / 2383 white ~210) never suppresses the 44000 knee. */
-    if (want_lut && want_hdf && p->cfg.hdf_style == Z8_HDF_STYLE_HALATION_RED && nfsp_neon_allowed()) {
+    if (want_lut && want_hdf &&
+        (p->cfg.hdf_style == Z8_HDF_STYLE_HALATION_RED ||
+         p->cfg.hdf_style == Z8_HDF_STYLE_HALATION_AURA) &&
+        nfsp_neon_allowed()) {
         z8_filmsim_job hjob = p->job;
         hjob.cfg.film_style = Z8_STYLE_OFF;
         hjob.cfg.zf_intensity = 0u;

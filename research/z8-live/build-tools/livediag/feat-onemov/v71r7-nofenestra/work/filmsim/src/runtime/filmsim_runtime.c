@@ -1217,7 +1217,7 @@ static __attribute__((minsize)) void filmsim_maybe_load_recipe_table(struct film
     }
 }
 
-static __attribute__((minsize)) void filmsim_sync_assets(struct filmsim_runtime_context *ctx,
+static __attribute__((minsize, section(".ext_menu.filmsim_cold"))) void filmsim_sync_assets(struct filmsim_runtime_context *ctx,
                                                          const Z8FilmSimConfig *cfg,
                                                          uint32_t is_dormant)
 {
@@ -2439,6 +2439,7 @@ static struct filmsim_runtime_context *filmsim_ensure_context(void)
     return ctx;
 }
 
+__attribute__((section(".ext_menu.filmsim_cold")))
 void filmsim_runtime_ui_poll(void)
 {
     int loaded = filmsim_is_module_loaded();
@@ -3727,7 +3728,7 @@ static void filmsim_try_lazy_load_zf_for_diag(struct filmsim_runtime_context *ct
     filmsim_asset_writer_unlock(ctx);
 }
 
-__attribute__((minsize))
+__attribute__((minsize, section(".ext_menu.filmsim_cold")))
 int filmsim_runtime_service_call_ctx(struct filmsim_runtime_context *ctx,
                                      uint32_t op,
                                      const void *req, uint32_t req_bytes,
