@@ -179,9 +179,9 @@
 | :---: | :---: | :---: | :---: |
 | ![胶片模拟 / HDF 子页](images/v717r25-ext-filmsim-zh.png) | ![HDF 标准](images/v717r30-hdf-standard.png) | ![HDF 黑柔](images/v717r30-hdf-blackmist.png) | ![HDF 白柔](images/v717r30-hdf-whitemist.png) |
 
-> **严格光学管线顺序**：`14-bit .NEF RAW` 严格 `0-diff` 原样写入；JPEG / 取景 / 实况依次经过 **`Stage 0: 3D LUT`** → **`Stage 1: 三风格光学柔焦 HDF（线性光多尺度高光扩散）`** → **`Stage 2: 动态扭曲环面尼康 Zf 18 档银盐颗粒`**（在最顶层叠加）。
+> **严格光学管线顺序**：`14-bit .NEF RAW` 始终保持 `0-diff` 原样写入。当 `光学柔焦风格` 为 **`红晕·写实`（`style=3`）** 或 **`红晕·电影`（`style=4`）** 时，红晕在 3D LUT **之前** 执行（**`Halation V6 -> Stage 0: 3D LUT -> Stage 2: 颗粒`**），避免正片/暗调高光滚降压低散射阈值；当设为 `标准` / `黑柔 (通透)` / `白柔 (柔雾)`（`style=0..2`）时，在 LUT **之后** 执行（**`Stage 0: 3D LUT -> Stage 1: 镜头柔焦 HDF -> Stage 2: 颗粒`**）。
 
-### A.5.1 逐行菜单项与默认值（12 行，双槽持久化至 `FLMSIM0.CFG` / `FLMSIM1.CFG`）
+### A.5.1 逐行菜单项与默认值（14 行 `0..13`，双槽持久化至 `FLMSIM0.CFG` / `FLMSIM1.CFG`）
 
 | 行号 | 简体中文 | 繁體中文 | English | 日本語 | 可选值 | 默认值 | 功能与行为详解 |
 | :-: | :--- | :--- | :--- | :--- | :--- | :---: | :--- |
@@ -191,12 +191,38 @@
 | 3 | `颗粒尺寸` | `顆粒尺寸` | `Grain Size` | `グレインサイズ` | `小` / `中` / `大` | **`中`** | 颗粒团簇物理尺寸：`小 (1)` ≈ ISO 100–200、`中 (2)` ≈ ISO 400、`大 (3)` ≈ 迫冲 ISO 1600–3200（`r26+` 已同步解锁实况视频中/大颗粒尺寸 `3/5/9`）。 |
 | 4 | `颗粒锐度` | `顆粒銳度` | `Grain Sharpness` | `グレインシャープ` | `清晰` / `Zf 原版` | **`清晰`** | **`清晰`（推荐默认）**：仅对带符号的颗粒增量做柔化，**100% 保留 Z8 45.4MP 原生解析力**；`Zf 原版` 逐位复刻尼康 Zf `BlurLineRing`。 |
 | 5 | `光学黑柔 HDF` | `光學黑柔 HDF` | `Optical HDF` | `HDF 効果` | `关闭` / `弱` / `中` / `强` | **`关闭`** | 线性光高光扩散强度（`弱 = 1/8`、`中 = 1/4`、`强 = 1/2`）。与颗粒完全正交，**无需 `ZF_GRAIN.BIN` 即可单独开启**。 |
-| 6 | `光学柔焦风格` | `光學柔焦風格` | `HDF Style` | `HDF スタイル` | `标准` / `黑柔 (通透)` / `白柔 (柔雾)` | **`标准`** | *（`r27` 新增）*在 CEVA-XM6 Core 0 Slot 41 与 ARM NEON 实时切换三种光学漫射风格：`标准`（经典理光 HDF 均衡光晕）、`黑柔 (通透)`（暗部扎实克制、电影感紧致晕光）、`白柔 (柔雾)`（整体柔雾提亮梦幻感）。 |
+| 6 | `光学柔焦风格` | `光學柔焦風格` | `HDF Style` | `HDF スタイル` | `标准` / `黑柔 (通透)` / `白柔 (柔雾)` / `红晕·写实` / `红晕·电影` | **`标准`** | *（`r27` 新增 3 风格；SweetSourFox V6 分支新增 `style=3/4`）* `标准`（经典均衡光晕）、`黑柔 (通透)`（暗部扎实、紧致晕光）、`白柔 (柔雾)`（柔雾提亮）；**`红晕·写实`**（CineStill 800T 物理真实 PSF `Halation Real`）与 **`红晕·电影`**（远尾氛围感 `Halation Aura`）均通过 Pre-LUT 线性光叠加 + $C^\infty$ 连续 DIR 抑制运行于 ARM NEON。 |
 | 7 | `应用模式` | `套用模式` | `Apply Mode` | `適用モード` | `全局` / `按预设自动` | **`全局`** | `全局` 对所有优化校准统一生效；`按预设自动`（`Per-NP3`）按当前选中的优化校准自动读取卡内 `FLMREC0/1.CFG` 与 `SC*.REC +0x39C` 绑定配方，未绑定档位自动 0 占用休眠。 |
 | 8 | `实况视频联动` | `實況影片聯動` | `Live Link` | `ライブ連動` | `关闭` / `开启` | **`关闭`** | 将当前三风格 HDF 与动态胶片颗粒同步应用到 `1280×852` `12 Mbps` HEVC 实况照片短片。 |
 | 9 | `取景实时预览` | `取景即時預覽` | `Live View Preview` | `ライブプレビュー` | `关闭` / `开启` | **`关闭`** | 在背屏 LCD 与取景器 EVF 上通过 Layer 0 实时所见即所得（WYSIWYG）预览三风格 HDF 与颗粒效果。 |
-| 10 | `XM6 加速` | `XM6 加速` | `XM6 Engine` | `XM6 エンジン` | `自动` / `仅 ARM` | **`自动`** | **`自动`（推荐）**：优先调用 EXPEED 7 **CEVA-XM6 Core 0 硬件矢量 DSP**（Slot 39/40/41），异常时零风险自动回退位精确 ARM NEON；`仅 ARM` 强制走 CPU ARM NEON。 |
-| 11 | `XM6 硬件自检` | `XM6 硬體自檢` | `XM6 Self-Test` | `XM6 テスト` | `点击运行` → `测试中...` → `通过 4/4` / `失败` | `点击运行` | 按 `OK` 在后台执行 4 场景 0-diff 硬件校验（Slot 39 Zf Exact、Slot 39 Zf Sharp、Slot 41 HDF Still、Slot 41 HDF Live）。真机正常返回 **`通过 4/4`**；在无物理 XM6 硅片的 `z8-qemu` 中返回 `失败` 属正常（运行期自动回退 ARM NEON）。 |
+| 10 | `XM6 加速` | `XM6 加速` | `XM6 Engine` | `XM6 エンジン` | `自动` / `仅 ARM` | **`自动`** | **`自动`（最快）**：优先调用 EXPEED 7 **CEVA-XM6 Core 0 硬件矢量 DSP**（Slot 39/40/41），异常时零风险自动回退位精确 ARM NEON；*注：V6 红晕 `style=3/4` 默认走 ARM NEON；且若追求「暗部多颗粒、亮部少颗粒」的 **NegGrain V2** 真实负片分布，请设为 **`仅 ARM`**（Slot 39 硬件 DSP 仍使用 Zf 原版均匀亮度阈值）*。 |
+| 11 | `绑定当前优化校准` | `綁定目前調控檔` | `Bind Active NP3` | `現在のPCに紐付け` | 操作（显示 `已绑定` / `未绑定`） | `未绑定` | *（SweetSourFox 分支）* 将当前 `胶片模拟 / HDF`（含单槽 `hdf_style`）写入并持久化至 `FLMREC0/1.CFG` 对应优化校准槽位（支持 `0x00..0x27` 与 `[FC]C-10..C-64`）。 |
+| 12 | `清除当前校准绑定` | `清除目前調控綁定` | `Clear Active NP3` | `現在の紐付け解除` | 操作 | — | *（SweetSourFox 分支）* 清除当前优化校准槽位在 `FLMREC0/1.CFG` 的绑定配方。 |
+| 13 | `XM6 硬件自检` | `XM6 硬體自檢` | `XM6 Self-Test` | `XM6 テスト` | `点击运行` → `测试中...` → `通过 4/4` / `失败` | `点击运行` | 按 `OK` 在后台执行 4 场景 0-diff 硬件校验（Slot 39 Zf Exact、Slot 39 Zf Sharp、Slot 41 HDF Still、Slot 41 HDF Live）。真机正常返回 **`通过 4/4`**；在无物理 XM6 硅片的 `z8-qemu` 中返回 `失败` 属正常（运行期自动回退 ARM NEON）。 |
+
+### A.5.2 物理胶片直出配方推荐（`.cube` LUT ↔ 红晕风格与档位 ↔ 胶片颗粒）
+
+为获得最贴合真实物理胶片感光特性的直出照片，请按所用 `.cube` LUT 所属胶片类别搭配参数（完整 V5 预设详表同步维护于 [`open-camera-color-studio` 配比指南](https://github.com/SweetSourFox/open-camera-color-studio/blob/main/docs/film-stock-pairing-guide.zh-CN.md)）：
+
+| 胶片 / LUT 类别 | 对应 `.cube` 文件示例 | 光学柔焦风格 | 红晕/柔焦强度 | 颗粒强度 | 颗粒尺寸 | 锐度 & `XM6 加速` 建议 | 物理原理 |
+| :--- | :--- | :--- | :---: | :---: | :---: | :--- | :--- |
+| **CineStill 800T（夜景）** | `CS800T_Night_DirectNeg_V5_33.cube`<br>`CS800T_Night_V5_33.cube`<br>`02_Kodak_Cinema/CineStill_800T.cube` | **`红晕·写实`** *(氛围拖尾用 `红晕·电影`)* | **`中`** *(迫冲极暗霓虹可用 `强`)* | **`3–4`** | **`中`** | `清晰` / 写实颗粒建议 **`仅 ARM`** | 无 Remjet 层带来真实片基红晕（FWHM `0.65%–1.85%W`），推荐**亮部重点测光**或 `-0.3 ~ -0.7 EV` 防灯牌过曝泛白。 |
+| **CineStill 800T（日光）** | `CS800T_Day_DirectNeg_V5_33.cube`<br>`CS800T_Day_V5_33.cube` | **`红晕·写实`** | **`弱`** | **`3`** | **`中`** | `清晰` / **`仅 ARM`** | 克制日光下明亮天空溢红，保留强逆光边缘轮廓晕。 |
+| **Harman Phoenix II 200** | `Harman_Phoenix_II_V5_33.cube` | **`红晕·写实`** | **`弱`** (日光) / **`中`** (夜景) | **`4–5`** | **`中` 或 `大`** | `清晰` / **`仅 ARM`** | 透明片基无防光晕染料层且乳剂颗粒较粗。 |
+| **Kodak Vision3 500T / 250D**<br>**Fuji Eterna 500T / Vivid** | `Vision3_500T_*_33.cube` / `V3_500T_2383.cube`<br>`Vision3_250D_*_33.cube` / `V3_250D_2383.cube`<br>`01_Fuji_Film/Eterna_*.cube` | **`关闭`** *(可选镜头滤镜 `黑柔 Weak`)* | **`关闭`** | `500T`: **`2–3`**<br>`250D`: **`2`** | `500T`: **`中`**<br>`250D`: **`小`** | `清晰` / `自动` 或 `仅 ARM` | **真实电影负片自带碳黑 Remjet 层，物理上零红晕！** 细腻 T-Grain 颗粒。 |
+| **Kodak Portra 400 / Gold 200**<br>**Fuji Pro 160C / PRO Neg. Hi / Pro 400H** | `Kodak_Portra_400_V5_33.cube` / `Portra_400.cube`<br>`Kodak_Gold_200_V5_33.cube`<br>`01_Fuji_Film/Pro_*.cube`, `PRO_Neg_Hi.cube` | **`关闭`** *(人像可选 `黑柔 Weak`)* | **`关闭`** | `Portra/160C`: **`1–2`**<br>`Gold/400H`: **`2–3`** | **`小`** *(Gold/400H 可选 `小–中`)* | `清晰` / `自动` 或 `仅 ARM` | 完整 C-41 防光晕染料层，Portra 400 / Pro 160C 颗粒极细腻。 |
+| **ORWO NC500 / Superia 400 / Pro 800Z** | `ORWO_NC500_V5_33.cube`<br>`01_Fuji_Film/Superia_X-TRA_400.cube`, `Fuji_Pro_800Z.cube` | **`关闭`** | **`关闭`** | **`3–4`** | **`中`** | `清晰` / **`仅 ARM`** | 经典中速/高感彩色负片，具常规防光晕层，颗粒鲜明。 |
+| **富士反转正片 & ACROS 黑白** | `Velvia_50.cube`, `Fortia_SP_50.cube`, `Astia_100F.cube`, `Provia_400X.cube`<br>`Acros_100.cube`, `ACROS+Ye/R/G.cube` | **`关闭`** *(单色默认跳过红晕)* | **`关闭`** | 反转片: **`关闭–1`** (`400X`: **`2`**)<br>ACROS: **`1–2`** | **`小`** | `清晰` | E-6 反转片与 RMS `7` 超微粒黑白底片。 |
+
+> **搭配提示**：强烈建议把不同 `.NP3` 载入 `C-1`（CS800T）、`C-2`（Portra / PRO Neg. Hi）、`C-3`（ACROS+R），绑定好上表参数并将 `应用模式` 设为 **`按预设自动`**（`Per-NP3`），切档即自动切光晕与颗粒，无需反复进扩展菜单修改。
+
+### A.5.3 HDR / HLG / 10-bit HEIF (`.HIF`) 兼容性说明
+
+- **当前管线仅处理标准 8-bit SDR JPEG（`NV16` 静图 / `NV12` 取景），不支持 10-bit HDR / HLG / HEIF (`.HIF`)**：
+  1. **HLG 10-bit HEIF（`.HIF`，色调模式 = HLG）**：**暂不支持，严格安全旁路**。尼康原厂在 HLG 模式下本身禁止使用灵活优化校准 `.NP3`；固件静态引擎在 `z8_photo_nv16_spans()`（`z8_photo_source.c`）中严格校验 `format == 1 && layout == 0`（8-bit 4:2:2 NV16），遇到 10-bit HEIF 平面会直接返回 `Z8_PHOTO_LAYOUT_UNSUPPORTED` 原样直出，**不会花屏、篡改 `.HIF` 或触发崩溃**。
+  2. **10-bit SDR HEIF（`.HIF`，上游 NFP 开关）**：**暂不支持，安全旁路**。静态 10-bit HEIF 同样不满足 8-bit `NV16` 校验并无损跳过。
+  3. **实时取景 / 实况照片**：`layer0_provider.c`（`packet_matches` / `layer_matches`）严格校验 8-bit `NV12`（`1024×682` / `1280×856`），非兼容格式由 `enqueue_rejected_fmt` 安全拒绝；实况照片明确要求 `JPEG` 或 `RAW + JPEG`（纯 `.HIF` 自动中止）。
+  4. **机内 `HDR 叠加` 输出 8-bit JPEG**：仅当尼康合成输出标准 8-bit `format=1, layout=0` NV16 时才会执行模拟，否则自动旁路。**`14-bit .NEF` RAW 在任何模式下始终 `0-diff` 原样保护。**
 
 ---
 

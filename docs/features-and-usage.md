@@ -179,7 +179,9 @@ Example: `Stats: RDY TX 12 ENC 3480 PB 3` or `Stats: BSY TX 12 E1 ENC 3510 PB 3`
 | :---: | :---: | :---: | :---: |
 | ![FilmSim and HDF Subview](images/v717r25-ext-filmsim-en.png) | ![HDF Standard](images/v717r30-hdf-standard.png) | ![HDF Black Mist](images/v717r30-hdf-blackmist.png) | ![HDF White Mist](images/v717r30-hdf-whitemist.png) |
 
-> **Optical Pipeline Order**: `14-bit .NEF RAW` is always `0-diff` untouched. JPEG / Live View / Live Video run **`Stage 0: 3D LUT`** → **`Stage 1: 3-Style Optical HDF (linear-light multi-scale diffusion)`** → **`Stage 2: Dynamic Twisted-Torus Nikon Zf 18-Level Silver-Halide Film Grain`**.
+> **Optical Pipeline Order**: `14-bit .NEF RAW` is always `0-diff` untouched. When `HDF Style` is **`Halation Real` (`style=3`)** or **`Halation Aura` (`style=4`)**, Halation V6 executes **Pre-LUT** (`Halation V6 -> Stage 0: 3D LUT -> Stage 2: Film Grain`) so print highlight roll-off never suppresses the specular trigger knee; when `HDF Style` is `Standard` / `Black Mist` / `White Mist` (`style=0..2`), diffusion runs **Post-LUT** (`Stage 0: 3D LUT -> Stage 1: Optical HDF -> Stage 2: Film Grain`).
+
+### A.5.1 Complete Menu Rows & Defaults (`14 Rows: 0..13`, Persisted in `FLMSIM0.CFG` / `FLMSIM1.CFG`)
 
 | Row | English | 简体中文 | 繁體中文 | 日本語 | Options | Default | Detailed Behavior |
 | :-: | :--- | :--- | :--- | :--- | :--- | :---: | :--- |
@@ -189,12 +191,38 @@ Example: `Stats: RDY TX 12 ENC 3480 PB 3` or `Stats: BSY TX 12 E1 ENC 3510 PB 3`
 | 3 | `Grain Size` | `颗粒尺寸` | `顆粒尺寸` | `グレインサイズ` | `Small` / `Medium` / `Large` | **`Medium`** | Physical clump size (`Small` ≈ ISO 100–200, `Medium` ≈ ISO 400, `Large` ≈ pushed ISO 1600–3200; Medium/Large unlocked for Live Photo since `r26`). |
 | 4 | `Grain Sharpness` | `颗粒锐度` | `顆粒銳度` | `グレインシャープ` | `Sharp` / `Zf Exact` | **`Sharp`** | **`Sharp` (default)**: blurs only the signed grain delta, preserving 100% 45.4MP sharpness. `Zf Exact`: bit-exact Nikon Zf `BlurLineRing`. |
 | 5 | `Optical HDF` | `光学黑柔 HDF` | `光學黑柔 HDF` | `HDF 効果` | `Off` / `Weak` / `Medium` / `Strong` | **`Off`** | Linear-light Highlight Diffusion Filter (`1/8`, `1/4`, `1/2`). Independent of grain — **works without `ZF_GRAIN.BIN`**. |
-| 6 | `HDF Style` | `光学柔焦风格` | `光學柔焦風格` | `HDF スタイル` | `Standard` / `Black Mist` / `White Mist` | **`Standard`** | *(New in `r27`)* Selects optical diffusion character on CEVA-XM6 Slot 41 & ARM NEON: `Standard` (`标准`, balanced Ricoh HDF halo), `Black Mist` (`黑柔 (通透)`, crisp shadows & tight cinematic bloom), or `White Mist` (`白柔 (柔雾)`, lifted dreamy veil). |
+| 6 | `HDF Style` | `光学柔焦风格` | `光學柔焦風格` | `HDF スタイル` | `Standard` / `Black Mist` / `White Mist` / `Halation Real` / `Halation Aura` | **`Standard`** | *(Upstream `r27`: 3 styles; SweetSourFox V6 Fork adds `style=3/4`)* `Standard` (balanced HDR/HDF glow), `Black Mist` (crisp shadows, tight neutral bloom), `White Mist` (lifted dreamy veil), **`Halation Real`** (`红晕·写实`, CS800T Strict Photoreal Pre-LUT Halation V6), **`Halation Aura`** (`红晕·电影`, CS800T Cinematic Aura ~1.45× tail, Pre-LUT Halation V6). |
 | 7 | `Apply Mode` | `应用模式` | `套用模式` | `適用モード` | `Global` / `Per-NP3` | **`Global`** | `Global` applies to all profiles; `Per-NP3` reads existing 95-slot `FLMREC0/1.CFG` & `SC*.REC +0x39C` recipe bindings (dormant `0 B` on unbound profiles). |
 | 8 | `Live Link` | `实况视频联动` | `實況影片聯動` | `ライブ連動` | `Off` / `On` | **`Off`** | Applies active 3-Style HDF & dynamic Grain to `1280×852` `12 Mbps` HEVC Live Photo clips. |
 | 9 | `Live View Preview` | `取景实时预览` | `取景即時預覽` | `ライブプレビュー` | `Off` / `On` | **`Off`** | Real-time EVF & LCD Layer 0 WYSIWYG preview of 3-Style HDF & Grain. |
-| 10 | `XM6 Engine` | `XM6 加速` | `XM6 加速` | `XM6 エンジン` | `Auto` / `ARM Only` | **`Auto`** | **`Auto` (recommended)**: uses EXPEED 7 CEVA-XM6 Core 0 DSP (Slot 39/40/41) with seamless ARM NEON fallback. `ARM Only` forces CPU NEON. |
-| 11 | `XM6 Self-Test` | `XM6 硬件自检` | `XM6 硬體自檢` | `XM6 テスト` | `Run` → `Running...` → `PASS 4/4` / `FAIL` | `Run` | Runs 4-case 0-diff XM6 vs ARM hardware verification (`Grain Exact`, `Grain Sharp`, `HDF Still`, `HDF Live`). Passes `4/4` on real Z8; returns `FAIL` in QEMU (no XM6 silicon, normal fallback). |
+| 10 | `XM6 Engine` | `XM6 加速` | `XM6 加速` | `XM6 エンジン` | `Auto` / `ARM Only` | **`Auto`** | **`Auto` (fastest)**: uses EXPEED 7 CEVA-XM6 Core 0 DSP (Slot 39/40/41) with seamless ARM NEON fallback. *Physics note: V6 Halation (`style=3/4`) always runs on ARM NEON; for Still Film Grain, XM6 Slot 39 uses Nikon Zf's uniform midtone/highlight curve, whereas **`ARM Only`** executes **Shadow-Weighted NegGrain V2** (`11.5×` shadow-to-highlight ratio).* |
+| 11 | `Bind Active NP3` | `绑定当前优化校准` | `綁定目前調控檔` | `現在のPCに紐付け` | Action (`Bound` / `Unbound`) | `Unbound` | *(SweetSourFox Fork)* Binds and saves current `Film Sim / HDF` settings (including per-slot `hdf_style`) to `FLMREC0/1.CFG` for the active Picture Control (`0x00..0x27` or `[FC]C-10..C-64`). |
+| 12 | `Clear Active NP3` | `清除当前校准绑定` | `清除目前調控綁定` | `現在の紐付け解除` | Action | — | *(SweetSourFox Fork)* Clears the active Picture Control slot from `FLMREC0/1.CFG`. |
+| 13 | `XM6 Self-Test` | `XM6 硬件自检` | `XM6 硬體自檢` | `XM6 テスト` | `Run` → `Running...` → `PASS 4/4` / `FAIL` | `Run` | Runs 4-case 0-diff XM6 vs ARM hardware verification (`Grain Exact`, `Grain Sharp`, `HDF Still`, `HDF Live`). Passes `4/4` on real Z8; returns `FAIL` in QEMU (no XM6 silicon, normal fallback). |
+
+### A.5.2 Physical Film Stock Pairing Guide (`.cube` LUT ↔ Halation Style/Level ↔ Film Grain)
+
+To produce SOOC JPEGs that accurately match the physics of real film emulsions (full table across all V5 presets in [`open-camera-color-studio` Pairing Guide](https://github.com/SweetSourFox/open-camera-color-studio/blob/main/docs/film-stock-pairing-guide.md)):
+
+| Film Stock / LUT Family | Example `.cube` Files | Recommended `HDF Style` | Halation Level | Grain Strength | Grain Size | Sharpness & `XM6 Engine` | Physical Rationale |
+| :--- | :--- | :--- | :---: | :---: | :---: | :--- | :--- |
+| **CineStill 800T (Night)** | `CS800T_Night_DirectNeg_V5_33.cube`<br>`CS800T_Night_V5_33.cube`<br>`02_Kodak_Cinema/CineStill_800T.cube` | **`Halation Real`** *(or `Halation Aura` for stylized tails)* | **`Medium`** *(`Strong` for pushed ISO 1600 neon)* | **`3–4`** | **`Medium`** | `Sharp` / **`ARM Only`** for NegGrain V2 | Remjet-stripped base produces real crimson backscatter (`0.65%–1.85%W` FWHM). Pair with **Highlight-Weighted Metering** or `-0.3` to `-0.7 EV`. |
+| **CineStill 800T (Day)** | `CS800T_Day_DirectNeg_V5_33.cube`<br>`CS800T_Day_V5_33.cube` | **`Halation Real`** | **`Weak`** | **`3`** | **`Medium`** | `Sharp` / **`ARM Only`** | Keeps daytime skies clean while catching backlit chrome/sun rim halation. |
+| **Harman Phoenix II 200** | `Harman_Phoenix_II_V5_33.cube` | **`Halation Real`** | **`Weak`** (day) / **`Medium`** (night) | **`4–5`** | **`Medium` or `Large`** | `Sharp` / **`ARM Only`** | Clear base lacks anti-halation dye layer; coarser classic grain structure. |
+| **Kodak Vision3 500T / 250D**<br>**Fuji Eterna 500T / Vivid** | `Vision3_500T_*_33.cube` / `V3_500T_2383.cube`<br>`Vision3_250D_*_33.cube` / `V3_250D_2383.cube`<br>`01_Fuji_Film/Eterna_*.cube` | **`Off`** *(optional lens filter: `Black Mist Weak`)* | **`Off`** | `500T`: **`2–3`**<br>`250D`: **`2`** | `500T`: **`Medium`**<br>`250D`: **`Small`** | `Sharp` / `Auto` or `ARM Only` | **Genuine cinema stocks carry opaque carbon Remjet backing — zero red halation in real life!** Fine T-Grain structure. |
+| **Kodak Portra 400 / Gold 200**<br>**Fuji Pro 160C / PRO Neg. Hi / Pro 400H** | `Kodak_Portra_400_V5_33.cube` / `Portra_400.cube`<br>`Kodak_Gold_200_V5_33.cube`<br>`01_Fuji_Film/Pro_*.cube`, `PRO_Neg_Hi.cube` | **`Off`** *(optional `Black Mist Weak`)* | **`Off`** | `Portra/160C`: **`1–2`**<br>`Gold/400H`: **`2–3`** | **`Small`** *(Gold/400H: `Small–Med`)* | `Sharp` / `Auto` or `ARM Only` | Effective C-41 dye anti-halation layer; ultra-fine Portra/Pro portrait grain. |
+| **ORWO NC500 / Superia 400 / Pro 800Z** | `ORWO_NC500_V5_33.cube`<br>`01_Fuji_Film/Superia_X-TRA_400.cube`, `Fuji_Pro_800Z.cube` | **`Off`** | **`Off`** | **`3–4`** | **`Medium`** | `Sharp` / **`ARM Only`** | Mid/high-speed C-41 stocks with dye AH layers and pronounced organic grain. |
+| **Fuji E-6 Slides & ACROS 100** | `Velvia_50.cube`, `Fortia_SP_50.cube`, `Astia_100F.cube`, `Provia_400X.cube`<br>`Acros_100.cube`, `ACROS+Ye/R/G.cube` | **`Off`** *(mono auto-bypasses color halation)* | **`Off`** | Slides: **`Off–1`** (`400X`: **`2`**)<br>ACROS: **`1–2`** | **`Small`** | `Sharp` | Ultra-fine E-6 transparency & RMS `7` monochrome grain. |
+
+> **Tip**: Assign `.NP3` profiles to `C-1` (CS800T), `C-2` (Portra / PRO Neg. Hi), `C-3` (ACROS+R), configure each with **`Bind Active NP3`**, and set **`Apply Mode = Per-NP3`** so switching Picture Controls automatically switches Halation and Grain.
+
+### A.5.3 HDR / HLG / 10-bit HEIF (`.HIF`) Compatibility
+
+- **The firmware LUT + Halation + Grain pipeline supports 8-bit SDR `Rec.709/sRGB` (`NV16` still / `NV12` live) only — 10-bit HDR / HLG / HEIF (`.HIF`) is NOT supported (fail-closed safe bypass)**:
+  1. **HLG 10-bit HEIF (`.HIF`, Tone Mode = HLG)**: **Not supported — safe zero-touch bypass**. Nikon disables Flexible Color `.NP3` in HLG mode; `z8_photo_nv16_spans()` (`z8_photo_source.c`) strictly requires `format == 1 && layout == 0` (8-bit 4:2:2 NV16), returning `Z8_PHOTO_LAYOUT_UNSUPPORTED` on 10-bit HEIF without touching or corrupting `.HIF` files.
+  2. **10-bit SDR HEIF (`.HIF`, NFP mode)**: **Not supported — safe zero-touch bypass** via the same `z8_photo_nv16_spans()` check.
+  3. **Live View & Live Photo**: `layer0_provider.c` (`packet_matches` / `layer_matches`) strictly accepts 8-bit `NV12` (`1024×682` / `1280×856`), rejecting incompatible formats via `enqueue_rejected_fmt`; Live Photo requires `JPEG` or `RAW + JPEG` (`.HIF`-only aborts safely).
+  4. **In-Camera `HDR Overlay` producing 8-bit JPEG**: Graded only if Nikon submits standard 8-bit `format=1, layout=0` NV16; otherwise safely bypassed. **`14-bit .NEF` RAW is always `0-diff` untouched.**
 
 ---
 
