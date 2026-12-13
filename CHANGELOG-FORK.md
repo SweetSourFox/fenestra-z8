@@ -16,9 +16,9 @@ Native fork of [`YCX81/fenestra-z8`](https://github.com/YCX81/fenestra-z8) (`z8-
 - **Shadow-Weighted Negative Film Grain V2 (`z8_zf_grain.c` + `live_scale_neon.c`)**:
   - Replaces highlight-heavy grain bias with a negative-print shadow-weighted luminance envelope peaking in shadows/midtones (~12% luma) and tapering softly over clipped highlights across both 45.7 MP SOOC JPEG and EXPEED 7 LiveView.
 - **Full-System `z8-qemu` (QEMU 11.1.1) 4-Session Real-Machine Verification (`z8_unk=0`, `panics=0`, `err_nz=false`)**:
-  - Verified `veggie_v62_hal_off` (`grades=18, disp_sub=17`), `veggie_v62_hal_v52` (`grades=4, disp_sub=3`, `max_dR=+125.0 ADU`, `p995_dR=+50.0 ADU`, `deep_sky_mean_abs_dR=3.62 ADU`), `tainan_v62_hal_v52` (`grades=3, disp_sub=3`, cobalt blue preserved), and `veggie_v62_2383_hal_v52` (`grades=4, disp_sub=3`, 2383 Print LUT).
+  - Verified `veggie_v62_hal_off` (`grades=18, disp_sub=16`), `veggie_v62_hal_v52` (`grades=4, disp_sub=3`, `max_dR=+196.0 ADU`, `p995_dR=+51.0 ADU`, `deep_sky_mean_abs_dR=3.51 ADU`), `tainan_v62_hal_v52` (`grades=3, disp_sub=3`, cobalt blue preserved), and `veggie_v62_2383_hal_v52` (`grades=4, disp_sub=3`, official Kodak `LAD=1.09` 2383 Print LUT).
 - **Updated Bilingual Docs & Visual Proofs**:
-  - Refreshed [`README.md`](README.md), [`README.zh-CN.md`](README.zh-CN.md), and `docs/images/fork-v52-*` screenshots + 45.7 MP comparison plates, synced with [`SweetSourFox/open-camera-color-studio` `v3.2.3`](https://github.com/SweetSourFox/open-camera-color-studio).
+  - Refreshed [`README.md`](README.md), [`README.zh-CN.md`](README.zh-CN.md), and `docs/images/fork-v52-*` screenshots + 45.7 MP comparison plates (including [`fork-v52-2383-lad-fix-compare.jpg`](docs/images/fork-v52-2383-lad-fix-compare.jpg)), synced with [`SweetSourFox/open-camera-color-studio` `v3.2.4`](https://github.com/SweetSourFox/open-camera-color-studio).
 
 ## [`v71.7-r31-halation-v3`] - 2026-12-12
 

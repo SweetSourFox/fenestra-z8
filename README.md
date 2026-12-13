@@ -1,6 +1,6 @@
 # Fenestra for Nikon Z8 (`C3.11`) — `feat/red-halation-per-np3` Fork
 
-**English** | [简体中文](README.zh-CN.md) · [Fork Changelog (`v71.7-r31-halation-v5.2`)](CHANGELOG-FORK.md) · [Halation V5.2 Firmware Header](research/z8-live/build-tools/livediag/feat-onemov/v71r7-nofenestra/work/filmsim/src/hdf/z8_hdf_v52_halation.h) · [Companion MIT Studio (`open-camera-color-studio v3.2.3`)](https://github.com/SweetSourFox/open-camera-color-studio) · [Complete Feature & Menu Reference (EN)](docs/features-and-usage.md)
+**English** | [简体中文](README.zh-CN.md) · [Fork Changelog (`v71.7-r31-halation-v5.2`)](CHANGELOG-FORK.md) · [Halation V5.2 Firmware Header](research/z8-live/build-tools/livediag/feat-onemov/v71r7-nofenestra/work/filmsim/src/hdf/z8_hdf_v52_halation.h) · [Companion MIT Studio (`open-camera-color-studio v3.2.4`)](https://github.com/SweetSourFox/open-camera-color-studio) · [Complete Feature & Menu Reference (EN)](docs/features-and-usage.md)
 
 [![Fork License](https://img.shields.io/badge/License-CC_BY--NC--SA_4.0_%2B_EXCEPTIONS.md-blue.svg)](LICENSE)
 [![Fork Release](https://img.shields.io/badge/Fork_Release-v71.7--r31--halation--v5.2-orange.svg)](CHANGELOG-FORK.md)
@@ -41,12 +41,13 @@ Sensor / Raw NV16 / LiveView NV12
 
 | `z8-qemu` Live Session | `hdf_style / lvl` | Active Card LUT (`FENESTRA/LUTS/V5/`) | `lut_active` | `grades / disp_sub` | `z8_unk` / `panics` | Visual Proof |
 | :--- | :---: | :--- | :---: | :---: | :---: | :---: |
-| **`veggie_v62_hal_off`** | `0 / 0` (OFF) | `CS800T_DirNeg_V5.cube` | `true` | `18 / 17` | `0 / 0` | Panel 1 above |
-| **`veggie_v62_hal_v52`** | `3 / 2` (V5.2) | `CS800T_DirNeg_V5.cube` | `true` | `4 / 3` | `0 / 0` | [`veggie` LCD](docs/images/fork-v52-z8-qemu-live-veggie-galaxy.png) *(max `dR=+125.0 ADU`)* |
+| **`veggie_v62_hal_off`** | `0 / 0` (OFF) | `CS800T_DirNeg_V5.cube` | `true` | `18 / 16` | `0 / 0` | Panel 1 above |
+| **`veggie_v62_hal_v52`** | `3 / 2` (V5.2) | `CS800T_DirNeg_V5.cube` | `true` | `4 / 3` | `0 / 0` | [`veggie` LCD](docs/images/fork-v52-z8-qemu-live-veggie-galaxy.png) *(max `dR=+196.0 ADU`)* |
 | **`tainan_v62_hal_v52`** | `3 / 2` (V5.2) | `CS800T_DirNeg_V5.cube` | `true` | `3 / 3` | `0 / 0` | [`tainan` LCD](docs/images/fork-v52-z8-qemu-live-tainan-night.png) *(cobalt blue OK)* |
-| **`veggie_v62_2383_hal_v52`** | `3 / 2` (V5.2) | `CS800T_Night_V5_33.cube` | `true` | `4 / 3` | `0 / 0` | Panel 4 above |
+| **`veggie_v62_2383_hal_v52`** | `3 / 2` (V5.2) | `CS800T_Night_V5_33.cube` (`LAD=1.09`) | `true` | `4 / 3` | `0 / 0` | Panel 4 above (shadow crush fixed in `v3.2.4`) |
 
-- **Live Halation V5.2 vs OFF delta (`veggie_v62`)**: `max_dR = +125.0 ADU`, `p995_dR = +50.0 ADU`, `deep_sky_mean_abs_dR = 3.62 ADU`.
+- **Live Halation V5.2 vs OFF delta (`veggie_v62`)**: `max_dR = +196.0 ADU`, `p995_dR = +51.0 ADU`, `deep_sky_mean_abs_dR = 3.51 ADU`.
+- **Kodak `2383` Print Shadow-Crush Fix (`v3.2.4` LUTs)**: Restores official Kodak `H-1-2383t` `LAD = [1.09, 1.06, 1.03]` + `0.35%` viewing flare (see [`fork-v52-2383-lad-fix-compare.jpg`](docs/images/fork-v52-2383-lad-fix-compare.jpg)).
 - **Standalone AArch64 `qemu-aarch64` parity & speed**: `z8_hdf_apply_styled` @ `0x409b0000` (`style=3, level=2`) vs host C (`z8_halation_v5_host`) → **`Y=True, UV=True`** bit-exact; `1024×682` LiveView throughput = **`0.221 s`** single-core QEMU TCG.
 
 ### 3. Real-Film PSF Calibration (Halation V4 → V5.2) & Shadow-Weighted NegGrain V2 Proofs
@@ -65,9 +66,9 @@ Sensor / Raw NV16 / LiveView NV12
 | **Film Grain Tone Weighting** | Uniform `ZFG1` | Uniform `ZFG1` | **NegGrain V2: shadow-weighted envelope (highlights gently tapered)** |
 | **LUT-Ready Color Depth & Banding** | 33³ standard | 33³ standard | **562-entry LUT + monotonic quantization (`max_step=1.0 ADU`, `B-P=0`)** |
 
-### 4. Example Virtual Card Layout & Preset Pairing (Companion Studio `v3.2.3`)
+### 4. Example Virtual Card Layout & Preset Pairing (Companion Studio `v3.2.4`)
 
-Download clean-room MIT `.NP3`, `33³ .cube` (with `< 2 MiB`, `33³` embedded `cube.c` guarantees), and empirical NPS `ZFG1` generator scripts from [`SweetSourFox/open-camera-color-studio`](https://github.com/SweetSourFox/open-camera-color-studio) (`v3.2.3`):
+Download clean-room MIT `.NP3`, `33³ .cube` (with `< 2 MiB`, `33³` embedded `cube.c` guarantees), and empirical NPS `ZFG1` generator scripts from [`SweetSourFox/open-camera-color-studio`](https://github.com/SweetSourFox/open-camera-color-studio) (`v3.2.4`):
 
 ```text
 <SD or CFexpress Card Root>/

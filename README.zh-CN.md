@@ -1,6 +1,6 @@
 # Fenestra for Nikon Z8 (`C3.11`) — `feat/red-halation-per-np3` 分支版
 
-[English](README.md) | **简体中文** · [分支更新日志 (`v71.7-r31-halation-v5.2`)](CHANGELOG-FORK.md) · [Halation V5.2 固件内联实现](research/z8-live/build-tools/livediag/feat-onemov/v71r7-nofenestra/work/filmsim/src/hdf/z8_hdf_v52_halation.h) · [配套 MIT 色彩工作台 (`open-camera-color-studio v3.2.3`)](https://github.com/SweetSourFox/open-camera-color-studio) · [详细使用教程 (中文)](docs/features-and-usage.zh-CN.md)
+[English](README.md) | **简体中文** · [分支更新日志 (`v71.7-r31-halation-v5.2`)](CHANGELOG-FORK.md) · [Halation V5.2 固件内联实现](research/z8-live/build-tools/livediag/feat-onemov/v71r7-nofenestra/work/filmsim/src/hdf/z8_hdf_v52_halation.h) · [配套 MIT 色彩工作台 (`open-camera-color-studio v3.2.4`)](https://github.com/SweetSourFox/open-camera-color-studio) · [详细使用教程 (中文)](docs/features-and-usage.zh-CN.md)
 
 [![Fork License](https://img.shields.io/badge/License-CC_BY--NC--SA_4.0_%2B_EXCEPTIONS.md-blue.svg)](LICENSE)
 [![Fork Release](https://img.shields.io/badge/Fork_Release-v71.7--r31--halation--v5.2-orange.svg)](CHANGELOG-FORK.md)
@@ -40,12 +40,13 @@
 
 | `z8-qemu` 仿真会话 | `hdf_style / lvl` | 虚拟卡挂载 LUT（`FENESTRA/LUTS/V5/`） | `lut_active` | `grades / disp_sub` | `z8_unk` / `panics` | 实测截屏与证据 |
 | :--- | :---: | :--- | :---: | :---: | :---: | :--- |
-| **`veggie_v62_hal_off`** | `0 / 0`（关闭） | `CS800T_DirNeg_V5.cube` | `true` | `18 / 17` | `0 / 0` | 上图左上角面板 1 |
-| **`veggie_v62_hal_v52`** | `3 / 2`（V5.2） | `CS800T_DirNeg_V5.cube` | `true` | `4 / 3` | `0 / 0` | [`veggie` LCD 原图](docs/images/fork-v52-z8-qemu-live-veggie-galaxy.png) *(max `dR=+125.0 ADU`)* |
+| **`veggie_v62_hal_off`** | `0 / 0`（关闭） | `CS800T_DirNeg_V5.cube` | `true` | `18 / 16` | `0 / 0` | 上图左上角面板 1 |
+| **`veggie_v62_hal_v52`** | `3 / 2`（V5.2） | `CS800T_DirNeg_V5.cube` | `true` | `4 / 3` | `0 / 0` | [`veggie` LCD 原图](docs/images/fork-v52-z8-qemu-live-veggie-galaxy.png) *(max `dR=+196.0 ADU`)* |
 | **`tainan_v62_hal_v52`** | `3 / 2`（V5.2） | `CS800T_DirNeg_V5.cube` | `true` | `3 / 3` | `0 / 0` | [`tainan` LCD 原图](docs/images/fork-v52-z8-qemu-live-tainan-night.png) *(钴蓝灯色相无粉变)* |
-| **`veggie_v62_2383_hal_v52`** | `3 / 2`（V5.2） | `CS800T_Night_V5_33.cube` | `true` | `4 / 3` | `0 / 0` | 上图右下角面板 4 |
+| **`veggie_v62_2383_hal_v52`** | `3 / 2`（V5.2） | `CS800T_Night_V5_33.cube` (`LAD=1.09`) | `true` | `4 / 3` | `0 / 0` | 上图右下角面板 4（已同步 `v3.2.4` 2383 暗部修复） |
 
-- **实时取景 Halation V5.2 vs OFF 量化增量（`veggie_v62`）**：`max_dR = +125.0 ADU`，`p995_dR = +50.0 ADU`，夜空/暗部均值偏移仅 `deep_sky_mean_abs_dR = 3.62 ADU`。
+- **实时取景 Halation V5.2 vs OFF 量化增量（`veggie_v62`）**：`max_dR = +196.0 ADU`，`p995_dR = +51.0 ADU`，夜空/暗部均值偏移仅 `deep_sky_mean_abs_dR = 3.51 ADU`。
+- **Kodak `2383` 暗部死黑修复对比**：详见 [`fork-v52-2383-lad-fix-compare.jpg`](docs/images/fork-v52-2383-lad-fix-compare.jpg)（已用官方 `H-1-2383t` `LAD=[1.09,1.06,1.03]` 重编 `2383` 预设并在面板 4 验证通过）。
 - **ARM64 `qemu-aarch64` 与 Host 一致性及耗时**：`z8_hdf_apply_styled` @ `0x409b0000`（`style=3, level=2`）对比 Host 参考实现（`z8_halation_v5_host`）达成 **`Y=True, UV=True`** 逐像素 0 误差；单核 `1024×682` 耗时 **`0.221 s`**。
 
 ### 3. 真实底片 PSF 标定（V4 → V5.2 四光源与全幅对比）及暗部加权颗粒 V2 证据
@@ -64,9 +65,9 @@
 | **银盐颗粒亮度加权包络** | 全亮区均匀颗粒 | 全亮区均匀颗粒 | **NegGrain V2：暗部/中灰显影扎实、过曝高光自然收口** |
 | **8-bit 色彩平滑度（无断层）** | 标准 33³ | 标准 33³ | **562 项高精度 LUT + 单调量化（`max_step=1.0 ADU`, `B-P=0`）** |
 
-### 4. 存储卡目录示例与配套 MIT 色彩工作台（`v3.2.3`）
+### 4. 存储卡目录示例与配套 MIT 色彩工作台（`v3.2.4`）
 
-所有 MIT 纯净开源预设（满足嵌入式 `cube.c` `<= 33³`, `<= 2 MiB` 约束的 `.cube`、`0310 .NP3` 及实测 NPS `ZFG1` 颗粒构建脚本）维护于配套仓库 [`SweetSourFox/open-camera-color-studio`](https://github.com/SweetSourFox/open-camera-color-studio)（`v3.2.3`）：
+所有 MIT 纯净开源预设（满足嵌入式 `cube.c` `<= 33³`, `<= 2 MiB` 约束的 `.cube`、`0310 .NP3` 及实测 NPS `ZFG1` 颗粒构建脚本）维护于配套仓库 [`SweetSourFox/open-camera-color-studio`](https://github.com/SweetSourFox/open-camera-color-studio)（`v3.2.4`）：
 
 ```text
 <SD 或 CFexpress 存储卡根目录>/
