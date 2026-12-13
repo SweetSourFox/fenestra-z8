@@ -27,6 +27,9 @@ typedef unsigned long      hz6_usize;
 #define HZ6_FN    __attribute__((section(".ext_menu.halv6")))
 #define HZ6_NOINL __attribute__((noinline, section(".ext_menu.halv6")))
 #define HZ6_RO    __attribute__((section(".ext_menu.halv6_ro")))
+#define HZ6_LV_FN    __attribute__((section(".v71r7_lut_core.halv6")))
+#define HZ6_LV_NOINL __attribute__((noinline, section(".v71r7_lut_core.halv6")))
+#define HZ6_LV_RO    __attribute__((section(".v71r7_lut_core.halv6_ro")))
 
 #if defined(__aarch64__) && defined(__ARM_NEON) && !defined(HDF_SCALAR)
 #define HZ6_NEON 1
@@ -78,6 +81,11 @@ extern const hz6_u16 g_v6_exp_to_lin_pwl[66] HZ6_RO;
 extern const hz6_u8  g_v6_lin_toe_lo[64] HZ6_RO;
 extern const hz6_u8  g_v6_lin_hi_lo[1024] HZ6_RO;
 extern const hz6_s8  g_v6_bayer4[4][4] HZ6_RO;
+extern const hz6_u16 g_v6_exp_to_srgb_toe_q8[65] HZ6_LV_RO;
+extern const hz6_u16 g_v6_exp_to_srgb_hi_q8[257] HZ6_LV_RO;
+extern const hz6_u8  g_v6_dir_b_q8[257] HZ6_LV_RO;
+extern const hz6_u8  g_v6_dir_g_q8[257] HZ6_LV_RO;
+extern const hz6_u16 g_v6_recip_u16[128] HZ6_LV_RO;
 #endif
 
 HZ6_LINK void HZ6_NOINL hz6_s1_accum_row_v6(
@@ -124,6 +132,26 @@ HZ6_LINK void HZ6_NOINL hz6_composite_row_v6(
     hz6_s8 *dcb_stash, hz6_s8 *dcr_stash,
     hz6_u32 width, hz6_u32 y_idx,
     hz6_u32 chroma_mode, const Hz6CompCfg *cfg);
+
+HZ6_LINK void HZ6_LV_NOINL hz6_vlerp_row_u16_v6(
+    const hz6_u16 *ra, const hz6_u16 *rb, hz6_u32 fy,
+    hz6_u16 *dst, hz6_u32 n);
+
+HZ6_LINK void HZ6_LV_NOINL hz6_s1_accum_rowpair_nv12_v6(
+    const hz6_u8 *y_row0, const hz6_u8 *y_row1, const hz6_u8 *c_row,
+    hz6_u32 width, hz6_u32 block_size, hz6_u32 gw, hz6_u32 gw1,
+    const Hz6S1Cfg *cfg,
+    hz6_u32 *acc_r, hz6_u16 *max_r, hz6_u16 *hicnt_r,
+    hz6_u32 *acc_sup, hz6_u32 *acc_g, hz6_u32 *acc_y);
+
+HZ6_LINK void HZ6_LV_NOINL hz6_composite_nv12_pair_v6(
+    hz6_u8 *y_row0, hz6_u8 *y_row1, hz6_u8 *c_row,
+    const hz6_u16 *vr_q15, const hz6_u16 *vg_q15,
+    const hz6_u16 *gx_r, const hz6_u8 *fx_r,
+    const hz6_u16 *gx_g, const hz6_u8 *fx_g,
+    hz6_u16 *tile_sr, hz6_u16 *tile_sg,
+    hz6_u32 width, hz6_u32 u_idx,
+    const Hz6CompCfg *cfg);
 
 #if defined(HZ6_KERNELS_IMPL) || defined(HZ6_STANDALONE)
 
@@ -284,6 +312,88 @@ HZ6_RO_LINK hz6_s8 _Alignas(16) g_v6_bayer4[4][4] HZ6_RO = {
     {  15,  -1,  11,  -5 }
 };
 
+HZ6_RO_LINK hz6_u16 _Alignas(16) g_v6_exp_to_srgb_toe_q8[65] HZ6_LV_RO = {
+        0U,   270U,   541U,   798U,  1068U,  1338U,  1609U,  1879U,  2136U,  2407U,  2676U,  2932U,  3164U,
+     3396U,  3617U,  3830U,  4034U,  4221U,  4412U,  4596U,  4774U,  4948U,  5109U,  5273U,  5433U,  5589U,
+     5742U,  5884U,  6031U,  6174U,  6314U,  6445U,  6580U,  6713U,  6843U,  6971U,  7091U,  7215U,  7337U,
+     7457U,  7575U,  7686U,  7801U,  7915U,  8027U,  8137U,  8241U,  8348U,  8455U,  8560U,  8658U,  8761U,
+     8862U,  8963U,  9062U,  9155U,  9252U,  9348U,  9443U,  9537U,  9626U,  9718U,  9810U,  9900U,  9990U,
+};
+
+HZ6_RO_LINK hz6_u16 _Alignas(16) g_v6_exp_to_srgb_hi_q8[257] HZ6_LV_RO = {
+        0U,  6580U,  9990U, 12488U, 14534U, 16220U, 17723U, 19092U, 20353U, 21473U, 22527U, 23523U, 24472U,
+    25337U, 26165U, 26964U, 27733U, 28444U, 29133U, 29802U, 30453U, 31059U, 31650U, 32229U, 32793U, 33322U,
+    33841U, 34349U, 34848U, 35317U, 35779U, 36233U, 36681U, 37102U, 37518U, 37928U, 38332U, 38715U, 39093U,
+    39465U, 39834U, 40184U, 40529U, 40871U, 41210U, 41531U, 41850U, 42165U, 42477U, 42775U, 43069U, 43362U,
+    43651U, 43928U, 44202U, 44473U, 44743U, 45001U, 45257U, 45510U, 45762U, 46004U, 46243U, 46481U, 46717U,
+    46943U, 47169U, 47393U, 47615U, 47828U, 48039U, 48250U, 48459U, 48660U, 48860U, 49059U, 49257U, 49446U,
+    49636U, 49824U, 50011U, 50191U, 50371U, 50549U, 50726U, 50897U, 51067U, 51237U, 51405U, 51568U, 51730U,
+    51891U, 52052U, 52206U, 52361U, 52514U, 52667U, 52815U, 52962U, 53109U, 53254U, 53396U, 53536U, 53676U,
+    53815U, 53950U, 54085U, 54219U, 54352U, 54481U, 54610U, 54738U, 54866U, 54990U, 55113U, 55236U, 55359U,
+    55477U, 55596U, 55714U, 55831U, 55945U, 56059U, 56172U, 56285U, 56395U, 56505U, 56614U, 56723U, 56828U,
+    56934U, 57038U, 57143U, 57245U, 57346U, 57447U, 57548U, 57645U, 57743U, 57841U, 57938U, 58032U, 58126U,
+    58221U, 58314U, 58405U, 58497U, 58587U, 58677U, 58766U, 58854U, 58941U, 59028U, 59113U, 59199U, 59283U,
+    59368U, 59450U, 59532U, 59614U, 59696U, 59776U, 59856U, 59935U, 60014U, 60091U, 60168U, 60245U, 60321U,
+    60396U, 60471U, 60546U, 60620U, 60692U, 60765U, 60837U, 60909U, 60979U, 61049U, 61120U, 61189U, 61257U,
+    61325U, 61393U, 61461U, 61528U, 61594U, 61660U, 61726U, 61790U, 61854U, 61918U, 61982U, 62044U, 62107U,
+    62169U, 62231U, 62292U, 62353U, 62414U, 62474U, 62533U, 62592U, 62651U, 62710U, 62768U, 62825U, 62882U,
+    62939U, 62995U, 63051U, 63107U, 63163U, 63217U, 63272U, 63326U, 63380U, 63434U, 63487U, 63539U, 63592U,
+    63644U, 63696U, 63748U, 63799U, 63850U, 63900U, 63950U, 64001U, 64050U, 64099U, 64148U, 64197U, 64245U,
+    64293U, 64341U, 64388U, 64435U, 64482U, 64529U, 64576U, 64621U, 64667U, 64712U, 64758U, 64803U, 64847U,
+    64892U, 64936U, 64980U, 65024U, 65067U, 65110U, 65153U, 65195U, 65238U, 65280U,
+};
+
+HZ6_RO_LINK hz6_u8 _Alignas(16) g_v6_dir_b_q8[257] HZ6_LV_RO = {
+        0U,     0U,     1U,     2U,     3U,     5U,     7U,    10U,    13U,    16U,    20U,    23U,    27U,    32U,    36U,    40U,
+       45U,    50U,    54U,    59U,    64U,    69U,    74U,    78U,    83U,    88U,    92U,    97U,   101U,   105U,   110U,   114U,
+      118U,   122U,   126U,   129U,   133U,   136U,   140U,   143U,   146U,   149U,   152U,   155U,   158U,   161U,   163U,   166U,
+      168U,   171U,   173U,   175U,   177U,   179U,   181U,   183U,   185U,   187U,   189U,   190U,   192U,   194U,   195U,   197U,
+      198U,   199U,   201U,   202U,   203U,   204U,   206U,   207U,   208U,   209U,   210U,   211U,   212U,   213U,   214U,   215U,
+      216U,   216U,   217U,   218U,   219U,   220U,   220U,   221U,   222U,   222U,   223U,   224U,   224U,   225U,   225U,   226U,
+      227U,   227U,   228U,   228U,   229U,   229U,   230U,   230U,   230U,   231U,   231U,   232U,   232U,   233U,   233U,   233U,
+      234U,   234U,   234U,   235U,   235U,   235U,   236U,   236U,   236U,   237U,   237U,   237U,   237U,   238U,   238U,   238U,
+      239U,   239U,   239U,   239U,   240U,   240U,   240U,   240U,   240U,   241U,   241U,   241U,   241U,   241U,   242U,   242U,
+      242U,   242U,   242U,   243U,   243U,   243U,   243U,   243U,   243U,   244U,   244U,   244U,   244U,   244U,   244U,   244U,
+      245U,   245U,   245U,   245U,   245U,   245U,   245U,   245U,   246U,   246U,   246U,   246U,   246U,   246U,   246U,   246U,
+      246U,   247U,   247U,   247U,   247U,   247U,   247U,   247U,   247U,   247U,   247U,   248U,   248U,   248U,   248U,   248U,
+      248U,   248U,   248U,   248U,   248U,   248U,   248U,   248U,   249U,   249U,   249U,   249U,   249U,   249U,   249U,   249U,
+      249U,   249U,   249U,   249U,   249U,   249U,   249U,   250U,   250U,   250U,   250U,   250U,   250U,   250U,   250U,   250U,
+      250U,   250U,   250U,   250U,   250U,   250U,   250U,   250U,   250U,   250U,   251U,   251U,   251U,   251U,   251U,   251U,
+      251U,   251U,   251U,   251U,   251U,   251U,   251U,   251U,   251U,   251U,   251U,   251U,   251U,   251U,   251U,   251U,
+      251U,
+};
+
+HZ6_RO_LINK hz6_u8 _Alignas(16) g_v6_dir_g_q8[257] HZ6_LV_RO = {
+        0U,     0U,     1U,     1U,     2U,     4U,     5U,     7U,     9U,    11U,    13U,    16U,    19U,    22U,    25U,    28U,
+       32U,    35U,    39U,    43U,    47U,    50U,    54U,    58U,    62U,    66U,    70U,    74U,    78U,    82U,    85U,    89U,
+       93U,    96U,   100U,   104U,   107U,   111U,   114U,   117U,   120U,   124U,   127U,   130U,   133U,   136U,   138U,   141U,
+      144U,   146U,   149U,   151U,   154U,   156U,   158U,   160U,   163U,   165U,   167U,   169U,   171U,   173U,   174U,   176U,
+      178U,   180U,   181U,   183U,   184U,   186U,   187U,   189U,   190U,   191U,   193U,   194U,   195U,   196U,   198U,   199U,
+      200U,   201U,   202U,   203U,   204U,   205U,   206U,   207U,   208U,   209U,   209U,   210U,   211U,   212U,   213U,   213U,
+      214U,   215U,   216U,   216U,   217U,   218U,   218U,   219U,   219U,   220U,   221U,   221U,   222U,   222U,   223U,   223U,
+      224U,   224U,   225U,   225U,   226U,   226U,   227U,   227U,   228U,   228U,   228U,   229U,   229U,   230U,   230U,   230U,
+      231U,   231U,   231U,   232U,   232U,   232U,   233U,   233U,   233U,   234U,   234U,   234U,   234U,   235U,   235U,   235U,
+      236U,   236U,   236U,   236U,   237U,   237U,   237U,   237U,   237U,   238U,   238U,   238U,   238U,   239U,   239U,   239U,
+      239U,   239U,   240U,   240U,   240U,   240U,   240U,   240U,   241U,   241U,   241U,   241U,   241U,   241U,   242U,   242U,
+      242U,   242U,   242U,   242U,   243U,   243U,   243U,   243U,   243U,   243U,   243U,   243U,   244U,   244U,   244U,   244U,
+      244U,   244U,   244U,   244U,   245U,   245U,   245U,   245U,   245U,   245U,   245U,   245U,   245U,   245U,   246U,   246U,
+      246U,   246U,   246U,   246U,   246U,   246U,   246U,   246U,   246U,   247U,   247U,   247U,   247U,   247U,   247U,   247U,
+      247U,   247U,   247U,   247U,   247U,   248U,   248U,   248U,   248U,   248U,   248U,   248U,   248U,   248U,   248U,   248U,
+      248U,   248U,   248U,   248U,   248U,   249U,   249U,   249U,   249U,   249U,   249U,   249U,   249U,   249U,   249U,   249U,
+      249U,
+};
+
+HZ6_RO_LINK hz6_u16 _Alignas(16) g_v6_recip_u16[128] HZ6_LV_RO = {
+    32768U, 32514U, 32264U, 32018U, 31775U, 31536U, 31301U, 31069U, 30840U, 30615U, 30394U, 30175U, 29959U, 29747U, 29537U, 29331U,
+    29127U, 28926U, 28728U, 28533U, 28340U, 28150U, 27962U, 27777U, 27594U, 27414U, 27236U, 27060U, 26887U, 26715U, 26546U, 26379U,
+    26214U, 26052U, 25891U, 25732U, 25575U, 25420U, 25267U, 25116U, 24966U, 24818U, 24672U, 24528U, 24385U, 24245U, 24105U, 23967U,
+    23831U, 23697U, 23564U, 23432U, 23302U, 23173U, 23046U, 22920U, 22795U, 22672U, 22550U, 22429U, 22310U, 22192U, 22075U, 21960U,
+    21845U, 21732U, 21620U, 21509U, 21400U, 21291U, 21183U, 21077U, 20972U, 20867U, 20764U, 20662U, 20560U, 20460U, 20361U, 20262U,
+    20165U, 20068U, 19973U, 19878U, 19784U, 19692U, 19600U, 19508U, 19418U, 19329U, 19240U, 19152U, 19065U, 18979U, 18893U, 18809U,
+    18725U, 18641U, 18559U, 18477U, 18396U, 18316U, 18236U, 18157U, 18079U, 18001U, 17924U, 17848U, 17772U, 17697U, 17623U, 17549U,
+    17476U, 17404U, 17332U, 17261U, 17190U, 17120U, 17050U, 16981U, 16913U, 16845U, 16777U, 16710U, 16644U, 16578U, 16513U, 16448U,
+};
+
 static inline hz6_u8 HZ6_FN hz6_clamp_u8(hz6_s32 v) {
     return (hz6_u8)(v < 0 ? 0 : (v > 255 ? 255 : v));
 }
@@ -345,7 +455,9 @@ static inline hz6_u32 HZ6_FN hz6_eval_driver(
     }
     hz6_u32 sup = 0U;
     if (sup_out && drv_q16 > knee_sup && sup_boost > 0U) {
-        hz6_u32 u = ((drv_q16 - knee_sup) * 256U) / (65535U - knee_sup + 1U);
+        hz6_u32 u = (knee_sup == 53000U)
+                        ? (hz6_u32)(((hz6_u64)(drv_q16 - 53000U) * 87708331ULL) >> 32)
+                        : (((drv_q16 - knee_sup) * 256U) / (65535U - knee_sup + 1U));
         if (u > 256U) u = 256U;
         hz6_u32 u3 = (u * u * u) >> 16;
         sup = (u3 * sup_boost) >> 8;
@@ -420,7 +532,7 @@ HZ6_LINK void HZ6_NOINL hz6_s1_accum_row_v6(
         hz6_u8 _Alignas(16) yb[16], rb[16], gb[16], bb[16];
         hz6_u8 max_rg = 0U;
         hz6_s1_ycc16_neon(y_row + x, c_row + x, yb, rb, gb, bb, &max_rg);
-        if (max_rg < 82U) {
+        if (max_rg < 89U) {
             for (hz6_u32 k = 0U; k < 16U; ++k) {
                 hz6_u32 gx1 = gx >> 1;
                 if (gx1 < gw1) acc_y[gx1] += yb[k];
@@ -435,7 +547,7 @@ HZ6_LINK void HZ6_NOINL hz6_s1_accum_row_v6(
         for (hz6_u32 k = 0U; k < 16U; ++k) {
             hz6_u32 gx1 = gx >> 1;
             if (gx1 < gw1) acc_y[gx1] += yb[k];
-            if (rb[k] >= 82U || gb[k] >= 82U) {
+            if (rb[k] >= 89U || gb[k] >= 89U) {
                 hz6_u32 lr = g_v6_srgb_to_lin_q16[rb[k]];
                 hz6_u32 lg = g_v6_srgb_to_lin_q16[gb[k]];
                 hz6_u32 lb = g_v6_srgb_to_lin_q16[bb[k]];
@@ -498,7 +610,7 @@ HZ6_LINK void HZ6_NOINL hz6_s1_accum_row_v6(
             hz6_u8 b8 = hz6_clamp_u8(Y + db);
             hz6_u32 gx1 = gx >> 1;
             if (gx1 < gw1) acc_y[gx1] += (hz6_u32)Y;
-            if (r8 >= 82U || g8 >= 82U) {
+            if (r8 >= 89U || g8 >= 89U) {
                 hz6_u32 lr = g_v6_srgb_to_lin_q16[r8];
                 hz6_u32 lg = g_v6_srgb_to_lin_q16[g8];
                 hz6_u32 lb = g_v6_srgb_to_lin_q16[b8];
@@ -846,41 +958,46 @@ static inline void HZ6_FN hz6_comp_pair_scalar(
         if (add_r == 0U && add_g == 0U) continue;
 
         /* Flat-field & smooth-gradient self-scatter cancellation (matching Stage 1 warm_q8!) */
-        hz6_u32 lr = g_v6_srgb_to_lin_q16[R];
-        hz6_u32 lg = g_v6_srgb_to_lin_q16[G];
-        hz6_u32 lb = g_v6_srgb_to_lin_q16[B];
-        hz6_u32 warm_q8 = 256U;
-        if (lr * 4U < lb * 3U) {
-            if (lb > 0U) {
-                hz6_u32 t = (lr * 256U) / lb;
-                warm_q8 = (t * t + 128U) >> 8;
-            } else {
-                warm_q8 = 0U;
-            }
-        }
         hz6_u32 amb_r = 0U, amb_g = 0U;
-        if (warm_q8 > 0U) {
-            hz6_u32 l_red_drv = (232U * lr + 24U * lg + 128U) >> 8;
-            hz6_u32 l_grn_drv = (54U * lr + 202U * lg + 128U) >> 8;
-            hz6_u32 sup_px = 0U;
-            hz6_u32 fr_px = hz6_eval_driver(l_red_drv, cfg->s1.knee_lo_r, cfg->s1.slope_cont_r,
-                                            cfg->s1.knee_hi_r, cfg->s1.inv_span_hi_r, cfg->s1.bquad_hi_r,
-                                            cfg->s1.knee_sup_r, cfg->s1.sup_boost_r, &sup_px);
-            hz6_u32 fg_px = hz6_eval_driver(l_grn_drv, cfg->s1.knee_lo_g, cfg->s1.slope_cont_g,
-                                            cfg->s1.knee_hi_g, cfg->s1.inv_span_hi_g, cfg->s1.bquad_hi_g,
-                                            65535U, 0U, (hz6_u32 *)0);
-            if (warm_q8 < 256U) {
-                fr_px  = (fr_px  * warm_q8 + 128U) >> 8;
-                sup_px = (sup_px * warm_q8 + 128U) >> 8;
-                fg_px  = (fg_px  * warm_q8 + 128U) >> 8;
+        hz6_u32 lg = 0U, lb = 0U;
+        hz6_s32 l_cached = 0;
+        if (R >= 89U || G >= 89U) {
+            hz6_u32 lr = g_v6_srgb_to_lin_q16[R];
+            lg = g_v6_srgb_to_lin_q16[G];
+            lb = g_v6_srgb_to_lin_q16[B];
+            l_cached = 1;
+            hz6_u32 warm_q8 = 256U;
+            if (lr * 4U < lb * 3U) {
+                if (lb > 0U) {
+                    hz6_u32 t = (lr * 256U) / lb;
+                    warm_q8 = (t * t + 128U) >> 8;
+                } else {
+                    warm_q8 = 0U;
+                }
             }
-            /* Note: flat interior has Source Limiter ~28/256 on sup_px */
-            hz6_u32 flat_tot_r = ((fr_px + ((sup_px * 28U + 128U) >> 8)) >> 4);
-            amb_r = (((hz6_u64)flat_tot_r * cfg->k_r_q12 + 2048ULL) >> 12);
-            amb_r = (amb_r * cfg->comp_gain_q8 + 32U) >> 6;
-            hz6_u32 flat_tot_g = fg_px >> 4;
-            amb_g = (((hz6_u64)flat_tot_g * cfg->k_g_q12 + 2048ULL) >> 12);
-            amb_g = (amb_g * cfg->comp_gain_q8 + 128U) >> 8;
+            if (warm_q8 > 0U) {
+                hz6_u32 l_red_drv = (232U * lr + 24U * lg + 128U) >> 8;
+                hz6_u32 l_grn_drv = (54U * lr + 202U * lg + 128U) >> 8;
+                hz6_u32 sup_px = 0U;
+                hz6_u32 fr_px = hz6_eval_driver(l_red_drv, cfg->s1.knee_lo_r, cfg->s1.slope_cont_r,
+                                                cfg->s1.knee_hi_r, cfg->s1.inv_span_hi_r, cfg->s1.bquad_hi_r,
+                                                cfg->s1.knee_sup_r, cfg->s1.sup_boost_r, &sup_px);
+                hz6_u32 fg_px = hz6_eval_driver(l_grn_drv, cfg->s1.knee_lo_g, cfg->s1.slope_cont_g,
+                                                cfg->s1.knee_hi_g, cfg->s1.inv_span_hi_g, cfg->s1.bquad_hi_g,
+                                                65535U, 0U, (hz6_u32 *)0);
+                if (warm_q8 < 256U) {
+                    fr_px  = (fr_px  * warm_q8 + 128U) >> 8;
+                    sup_px = (sup_px * warm_q8 + 128U) >> 8;
+                    fg_px  = (fg_px  * warm_q8 + 128U) >> 8;
+                }
+                /* Note: flat interior has Source Limiter ~28/256 on sup_px */
+                hz6_u32 flat_tot_r = ((fr_px + ((sup_px * 28U + 128U) >> 8)) >> 4);
+                amb_r = (((hz6_u64)flat_tot_r * cfg->k_r_q12 + 2048ULL) >> 12);
+                amb_r = (amb_r * cfg->comp_gain_q8 + 32U) >> 6;
+                hz6_u32 flat_tot_g = fg_px >> 4;
+                amb_g = (((hz6_u64)flat_tot_g * cfg->k_g_q12 + 2048ULL) >> 12);
+                amb_g = (amb_g * cfg->comp_gain_q8 + 128U) >> 8;
+            }
         }
 
         hz6_u32 amb_r_thr = amb_r + (amb_r >> 2);
@@ -908,12 +1025,16 @@ static inline void HZ6_FN hz6_comp_pair_scalar(
          * - Saturated cobalt/pure-blue signs (lb >= 2.5*lg_reg or B-R >= 88) keep zero blue drop. */
         hz6_u32 sub_b = 0U, sub_g = 0U;
         hz6_u8 max_rg = (R > G) ? R : G;
-        if (dh_r > 0U && max_rg < 248U) {
+        if (dh_r > 73U && max_rg < 248U) {
+            if (!l_cached && B > G) {
+                lg = g_v6_srgb_to_lin_q16[G];
+                lb = g_v6_srgb_to_lin_q16[B];
+            }
             hz6_u32 contrast_w = (hz6_u32)(((hz6_u64)ex_r * 256ULL) /
                                            ((hz6_u64)ex_r + ((hz6_u64)amb_r << 1) + 128ULL));
             hz6_u32 core_w = (max_rg <= 216U) ? 256U : (((248U - (hz6_u32)max_rg) * 256U) >> 5);
             hz6_u32 veil_w = 256U;
-            if (lb > lg) {
+            if (B > G && lb > lg) {
                 hz6_u32 lg_reg = lg + 1536U;
                 hz6_u32 lg_lo = lg_reg + ((lg_reg * 3U) >> 2); /* 1.75 * lg_reg */
                 hz6_u32 lg_hi = (lg_reg << 1) + (lg_reg >> 1); /* 2.50 * lg_reg */
@@ -1044,6 +1165,714 @@ HZ6_LINK void HZ6_NOINL hz6_composite_row_v6(
                                  tile_sr[k], tile_sg[k],
                                  tile_sr[k + 1U], tile_sg[k + 1U],
                                  dcb_stash, dcr_stash, y_idx, chroma_mode, cfg);
+        }
+    }
+}
+
+
+/* ---- V6.2 LiveView NV12 Zero-Division & 2x2-Quad NEON+Scalar Kernels ---- */
+
+static inline hz6_u32 HZ6_LV_FN hz6_div256_fast(hz6_u32 num, hz6_u32 denom) {
+    if (denom == 0U) return 0U;
+    if (num >= denom) return 256U;
+    hz6_u32 bl = 32U - (hz6_u32)__builtin_clz(denom);
+    if (bl <= 8U) {
+        hz6_u32 d8 = denom << (8U - bl);
+        hz6_u32 r = (hz6_u32)g_v6_recip_u16[d8 - 128U];
+        hz6_u64 res = (((hz6_u64)num * (hz6_u64)r) << (16U - bl)) + (1ULL << 21);
+        hz6_u32 v = (hz6_u32)(res >> 22);
+        return (v > 256U) ? 256U : v;
+    } else {
+        hz6_u32 sh = bl - 8U;
+        hz6_u32 d8 = denom >> sh;
+        hz6_u32 r = (hz6_u32)g_v6_recip_u16[d8 - 128U];
+        hz6_u64 res = ((hz6_u64)num * (hz6_u64)r) + (1ULL << (13U + sh));
+        hz6_u32 v = (hz6_u32)(res >> (14U + sh));
+        return (v > 256U) ? 256U : v;
+    }
+}
+
+static inline hz6_u8 HZ6_LV_FN hz6_exp_to_srgb_fast(hz6_u32 hq, hz6_s32 bayer_val, hz6_u32 dither_en) {
+    if (hq == 0U) return 0U;
+    if (hq >= 65536U) return 255U;
+    hz6_s32 q8;
+    if (hq < 512U) {
+        hz6_u32 idx = hq >> 3;
+        hz6_u32 f = hq & 7U;
+        hz6_u32 v0 = g_v6_exp_to_srgb_toe_q8[idx];
+        hz6_u32 v1 = g_v6_exp_to_srgb_toe_q8[idx + 1U];
+        q8 = (hz6_s32)(v0 + ((f * (v1 - v0) + 4U) >> 3));
+    } else {
+        hz6_u32 idx = hq >> 8;
+        hz6_u32 f = hq & 255U;
+        hz6_u32 v0 = g_v6_exp_to_srgb_hi_q8[idx];
+        hz6_u32 v1 = g_v6_exp_to_srgb_hi_q8[idx + 1U];
+        q8 = (hz6_s32)(v0 + ((f * (v1 - v0) + 128U) >> 8));
+    }
+    if (dither_en) q8 += (bayer_val * 8);
+    hz6_s32 v = (q8 + 128) >> 8;
+    return hz6_clamp_u8(v);
+}
+
+static inline void HZ6_LV_FN hz6_s1_eval_pixel_fast(
+    hz6_u8 r8, hz6_u8 g8, hz6_u8 b8, const Hz6S1Cfg *cfg,
+    hz6_u32 weight, hz6_u32 gx, hz6_u32 gw, hz6_u32 gx1, hz6_u32 gw1,
+    hz6_u32 *acc_r, hz6_u16 *max_r, hz6_u16 *hicnt_r,
+    hz6_u32 *acc_sup, hz6_u32 *acc_g)
+{
+    hz6_u32 lr = g_v6_srgb_to_lin_q16[r8];
+    hz6_u32 lg = g_v6_srgb_to_lin_q16[g8];
+    hz6_u32 lb = g_v6_srgb_to_lin_q16[b8];
+    hz6_u32 warm_q8 = 256U;
+    if (lr * 4U < lb * 3U) {
+        if (lb > 0U) {
+            hz6_u32 t = hz6_div256_fast(lr, lb);
+            warm_q8 = (t * t + 128U) >> 8;
+        } else {
+            warm_q8 = 0U;
+        }
+    }
+    if (warm_q8 == 0U) return;
+    hz6_u32 l_red_drv = (232U * lr + 24U * lg + 128U) >> 8;
+    hz6_u32 l_grn_drv = (54U * lr + 202U * lg + 128U) >> 8;
+    hz6_u32 sup_r = 0U;
+    hz6_u32 fr = hz6_eval_driver(l_red_drv, cfg->knee_lo_r, cfg->slope_cont_r,
+                                 cfg->knee_hi_r, cfg->inv_span_hi_r, cfg->bquad_hi_r,
+                                 cfg->knee_sup_r, cfg->sup_boost_r, &sup_r);
+    hz6_u32 fg = hz6_eval_driver(l_grn_drv, cfg->knee_lo_g, cfg->slope_cont_g,
+                                 cfg->knee_hi_g, cfg->inv_span_hi_g, cfg->bquad_hi_g,
+                                 65535U, 0U, (hz6_u32 *)0);
+    if (warm_q8 < 256U) {
+        fr = (fr * warm_q8 + 128U) >> 8;
+        sup_r = (sup_r * warm_q8 + 128U) >> 8;
+        fg = (fg * warm_q8 + 128U) >> 8;
+    }
+    if (gx < gw) {
+        acc_r[gx] += fr * weight;
+        hz6_u32 tot_q12 = (fr + sup_r) >> 4;
+        if (tot_q12 > 65535U) tot_q12 = 65535U;
+        if ((hz6_u16)tot_q12 > max_r[gx]) max_r[gx] = (hz6_u16)tot_q12;
+        if (l_red_drv >= 48000U) hicnt_r[gx] += (hz6_u16)weight;
+    }
+    if (gx1 < gw1) {
+        acc_sup[gx1] += sup_r * weight;
+        acc_g[gx1] += fg * weight;
+    }
+}
+
+#if HZ6_NEON
+static void HZ6_LV_NOINL hz6_s1_nv12_quad16_neon(
+    const hz6_u8 *y_row0, const hz6_u8 *y_row1, const hz6_u8 *c_row,
+    hz6_u8 *y_avg_out, hz6_u8 *y_span_out, hz6_u16 *y_sum4_out,
+    hz6_s16 *dr_out, hz6_s16 *dg_out, hz6_s16 *db_out,
+    hz6_u8 *max_rg_out)
+{
+    uint8x16_t a0 = hz6_ld1_u8(y_row0);
+    uint8x16_t a1 = hz6_ld1_u8(y_row0 + 16U);
+    uint8x16x2_t ua = vuzpq_u8(a0, a1);
+
+    uint8x16_t b0 = hz6_ld1_u8(y_row1);
+    uint8x16_t b1 = hz6_ld1_u8(y_row1 + 16U);
+    uint8x16x2_t ub = vuzpq_u8(b0, b1);
+
+    uint8x16_t ha = vrhaddq_u8(ua.val[0], ua.val[1]);
+    uint8x16_t hb = vrhaddq_u8(ub.val[0], ub.val[1]);
+    uint8x16_t yavg = vrhaddq_u8(ha, hb);
+
+    uint8x16_t mx = vmaxq_u8(vmaxq_u8(ua.val[0], ua.val[1]), vmaxq_u8(ub.val[0], ub.val[1]));
+    uint8x16_t mn = vminq_u8(vminq_u8(ua.val[0], ua.val[1]), vminq_u8(ub.val[0], ub.val[1]));
+    hz6_st1_u8(y_avg_out, yavg);
+    hz6_st1_u8(y_span_out, vsubq_u8(mx, mn));
+
+    uint16x8_t sa_lo = vaddl_u8(vget_low_u8(ua.val[0]), vget_low_u8(ua.val[1]));
+    uint16x8_t sb_lo = vaddl_u8(vget_low_u8(ub.val[0]), vget_low_u8(ub.val[1]));
+    hz6_st1_u16(y_sum4_out, vaddq_u16(sa_lo, sb_lo));
+    uint16x8_t sa_hi = vaddl_u8(vget_high_u8(ua.val[0]), vget_high_u8(ua.val[1]));
+    uint16x8_t sb_hi = vaddl_u8(vget_high_u8(ub.val[0]), vget_high_u8(ub.val[1]));
+    hz6_st1_u16(y_sum4_out + 8U, vaddq_u16(sa_hi, sb_hi));
+
+    uint8x16x2_t uc = vuzpq_u8(hz6_ld1_u8(c_row), hz6_ld1_u8(c_row + 16U));
+    int16x8_t c128 = vdupq_n_s16(128);
+    int32x4_t v128 = vdupq_n_s32(128);
+    int16x4_t v359 = vdup_n_s16(359);
+    int16x4_t v88  = vdup_n_s16(88);
+    int16x4_t v183 = vdup_n_s16(183);
+    int16x4_t v454 = vdup_n_s16(454);
+
+    int16x8_t cb_lo = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(uc.val[0]))), c128);
+    int16x8_t cr_lo = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(uc.val[1]))), c128);
+    int16x8_t dr_lo = vcombine_s16(
+        vshrn_n_s32(vmlal_s16(v128, vget_low_s16(cr_lo), v359), 8),
+        vshrn_n_s32(vmlal_s16(v128, vget_high_s16(cr_lo), v359), 8));
+    int16x8_t dg_lo = vnegq_s16(vcombine_s16(
+        vshrn_n_s32(vmlal_s16(vmlal_s16(v128, vget_low_s16(cb_lo), v88), vget_low_s16(cr_lo), v183), 8),
+        vshrn_n_s32(vmlal_s16(vmlal_s16(v128, vget_high_s16(cb_lo), v88), vget_high_s16(cr_lo), v183), 8)));
+    int16x8_t db_lo = vcombine_s16(
+        vshrn_n_s32(vmlal_s16(v128, vget_low_s16(cb_lo), v454), 8),
+        vshrn_n_s32(vmlal_s16(v128, vget_high_s16(cb_lo), v454), 8));
+
+    int16x8_t cb_hi = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(vget_high_u8(uc.val[0]))), c128);
+    int16x8_t cr_hi = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(vget_high_u8(uc.val[1]))), c128);
+    int16x8_t dr_hi = vcombine_s16(
+        vshrn_n_s32(vmlal_s16(v128, vget_low_s16(cr_hi), v359), 8),
+        vshrn_n_s32(vmlal_s16(v128, vget_high_s16(cr_hi), v359), 8));
+    int16x8_t dg_hi = vnegq_s16(vcombine_s16(
+        vshrn_n_s32(vmlal_s16(vmlal_s16(v128, vget_low_s16(cb_hi), v88), vget_low_s16(cr_hi), v183), 8),
+        vshrn_n_s32(vmlal_s16(vmlal_s16(v128, vget_high_s16(cb_hi), v88), vget_high_s16(cr_hi), v183), 8)));
+    int16x8_t db_hi = vcombine_s16(
+        vshrn_n_s32(vmlal_s16(v128, vget_low_s16(cb_hi), v454), 8),
+        vshrn_n_s32(vmlal_s16(v128, vget_high_s16(cb_hi), v454), 8));
+
+    hz6_st1_u16((hz6_u16 *)dr_out, vreinterpretq_u16_s16(dr_lo));
+    hz6_st1_u16((hz6_u16 *)(dr_out + 8U), vreinterpretq_u16_s16(dr_hi));
+    hz6_st1_u16((hz6_u16 *)dg_out, vreinterpretq_u16_s16(dg_lo));
+    hz6_st1_u16((hz6_u16 *)(dg_out + 8U), vreinterpretq_u16_s16(dg_hi));
+    hz6_st1_u16((hz6_u16 *)db_out, vreinterpretq_u16_s16(db_lo));
+    hz6_st1_u16((hz6_u16 *)(db_out + 8U), vreinterpretq_u16_s16(db_hi));
+
+    int16x8_t mx_lo = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(mx)));
+    int16x8_t mx_hi = vreinterpretq_s16_u16(vmovl_u8(vget_high_u8(mx)));
+    uint8x16_t vr = vcombine_u8(vqmovun_s16(vaddq_s16(mx_lo, dr_lo)),
+                                vqmovun_s16(vaddq_s16(mx_hi, dr_hi)));
+    uint8x16_t vg = vcombine_u8(vqmovun_s16(vaddq_s16(mx_lo, dg_lo)),
+                                vqmovun_s16(vaddq_s16(mx_hi, dg_hi)));
+    *max_rg_out = vmaxvq_u8(vmaxq_u8(vr, vg));
+}
+
+static void HZ6_LV_NOINL hz6_s3_nv12_quad8_neon(
+    const hz6_u8 *y_row0, const hz6_u8 *y_row1, const hz6_u8 *c_row,
+    hz6_u8 *y_avg_out, hz6_u8 *y_span_out,
+    hz6_s16 *dr_out, hz6_s16 *dg_out, hz6_s16 *db_out)
+{
+    uint8x16x2_t u = vuzpq_u8(hz6_ld1_u8(y_row0), hz6_ld1_u8(y_row1));
+    uint8x16_t h01 = vrhaddq_u8(u.val[0], u.val[1]);
+    uint8x8_t yavg = vrhadd_u8(vget_low_u8(h01), vget_high_u8(h01));
+    uint8x16_t mx01 = vmaxq_u8(u.val[0], u.val[1]);
+    uint8x16_t mn01 = vminq_u8(u.val[0], u.val[1]);
+    uint8x8_t ymax = vmax_u8(vget_low_u8(mx01), vget_high_u8(mx01));
+    uint8x8_t ymin = vmin_u8(vget_low_u8(mn01), vget_high_u8(mn01));
+    vst1_u8(y_avg_out, yavg);
+    vst1_u8(y_span_out, vsub_u8(ymax, ymin));
+
+    uint8x16x2_t uc = vuzpq_u8(hz6_ld1_u8(c_row), hz6_ld1_u8(c_row));
+    int16x8_t c128 = vdupq_n_s16(128);
+    int16x8_t cb = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(uc.val[0]))), c128);
+    int16x8_t cr = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(uc.val[1]))), c128);
+    int32x4_t v128 = vdupq_n_s32(128);
+    int16x4_t v359 = vdup_n_s16(359);
+    int16x4_t v88  = vdup_n_s16(88);
+    int16x4_t v183 = vdup_n_s16(183);
+    int16x4_t v454 = vdup_n_s16(454);
+
+    int16x8_t dr = vcombine_s16(
+        vshrn_n_s32(vmlal_s16(v128, vget_low_s16(cr), v359), 8),
+        vshrn_n_s32(vmlal_s16(v128, vget_high_s16(cr), v359), 8));
+    int16x8_t dg = vnegq_s16(vcombine_s16(
+        vshrn_n_s32(vmlal_s16(vmlal_s16(v128, vget_low_s16(cb), v88), vget_low_s16(cr), v183), 8),
+        vshrn_n_s32(vmlal_s16(vmlal_s16(v128, vget_high_s16(cb), v88), vget_high_s16(cr), v183), 8)));
+    int16x8_t db = vcombine_s16(
+        vshrn_n_s32(vmlal_s16(v128, vget_low_s16(cb), v454), 8),
+        vshrn_n_s32(vmlal_s16(v128, vget_high_s16(cb), v454), 8));
+
+    hz6_st1_u16((hz6_u16 *)dr_out, vreinterpretq_u16_s16(dr));
+    hz6_st1_u16((hz6_u16 *)dg_out, vreinterpretq_u16_s16(dg));
+    hz6_st1_u16((hz6_u16 *)db_out, vreinterpretq_u16_s16(db));
+}
+#endif /* HZ6_NEON */
+
+HZ6_LINK void HZ6_LV_NOINL hz6_vlerp_row_u16_v6(
+    const hz6_u16 *ra, const hz6_u16 *rb, hz6_u32 fy,
+    hz6_u16 *dst, hz6_u32 n)
+{
+    hz6_u32 gx = 0U;
+    hz6_u32 inv_fy = 256U - fy;
+#if HZ6_NEON
+    uint16x4_t vinv = vdup_n_u16((hz6_u16)inv_fy);
+    uint16x4_t vfy  = vdup_n_u16((hz6_u16)fy);
+    uint32x4_t v128 = vdupq_n_u32(128U);
+    for (; gx + 8U <= n; gx += 8U) {
+        uint16x8_t va = hz6_ld1_u16(ra + gx);
+        uint16x8_t vb = hz6_ld1_u16(rb + gx);
+        uint32x4_t lo = vaddq_u32(v128, vmlal_u16(vmull_u16(vget_low_u16(va), vinv), vget_low_u16(vb), vfy));
+        uint32x4_t hi = vaddq_u32(v128, vmlal_u16(vmull_u16(vget_high_u16(va), vinv), vget_high_u16(vb), vfy));
+        hz6_st1_u16(dst + gx, vcombine_u16(vshrn_n_u32(lo, 8), vshrn_n_u32(hi, 8)));
+    }
+#endif
+#if defined(__clang__)
+    #pragma clang loop vectorize(disable)
+#endif
+    for (; gx < n; ++gx) {
+        dst[gx] = (hz6_u16)((inv_fy * (hz6_u32)ra[gx] + fy * (hz6_u32)rb[gx] + 128U) >> 8);
+    }
+}
+
+HZ6_LINK void HZ6_LV_NOINL hz6_s1_accum_rowpair_nv12_v6(
+    const hz6_u8 *y_row0, const hz6_u8 *y_row1, const hz6_u8 *c_row,
+    hz6_u32 width, hz6_u32 block_size, hz6_u32 gw, hz6_u32 gw1,
+    const Hz6S1Cfg *cfg,
+    hz6_u32 *acc_r, hz6_u16 *max_r, hz6_u16 *hicnt_r,
+    hz6_u32 *acc_sup, hz6_u32 *acc_g, hz6_u32 *acc_y)
+{
+    hz6_u32 gx = 0U, b_rem = block_size;
+    hz6_u32 x = 0U;
+
+    for (; x + 32U <= width; x += 32U) {
+        hz6_u8 _Alignas(16) y_avg[16], y_span[16];
+        hz6_u16 _Alignas(16) y_sum4[16];
+        hz6_s16 _Alignas(16) dr[16], dg[16], db[16];
+        hz6_u8 max_rg = 0U;
+
+#if HZ6_NEON
+        hz6_s1_nv12_quad16_neon(y_row0 + x, y_row1 + x, c_row + x,
+                                y_avg, y_span, y_sum4, dr, dg, db, &max_rg);
+#else
+        for (hz6_u32 q = 0U; q < 16U; ++q) {
+            hz6_u32 px = x + q * 2U;
+            hz6_u32 y0e = y_row0[px], y0o = y_row0[px + 1U];
+            hz6_u32 y1e = y_row1[px], y1o = y_row1[px + 1U];
+            hz6_u32 h0 = (y0e + y0o + 1U) >> 1;
+            hz6_u32 h1 = (y1e + y1o + 1U) >> 1;
+            y_avg[q] = (hz6_u8)((h0 + h1 + 1U) >> 1);
+            hz6_u32 mx = y0e > y0o ? y0e : y0o;
+            hz6_u32 mx2 = y1e > y1o ? y1e : y1o;
+            if (mx2 > mx) mx = mx2;
+            hz6_u32 mn = y0e < y0o ? y0e : y0o;
+            hz6_u32 mn2 = y1e < y1o ? y1e : y1o;
+            if (mn2 < mn) mn = mn2;
+            y_span[q] = (hz6_u8)(mx - mn);
+            y_sum4[q] = (hz6_u16)(y0e + y0o + y1e + y1o);
+
+            hz6_s32 cb = (hz6_s32)c_row[px] - 128;
+            hz6_s32 cr = (hz6_s32)c_row[px + 1U] - 128;
+            dr[q] = (hz6_s16)((359 * cr + 128) >> 8);
+            dg[q] = (hz6_s16)(-((88 * cb + 183 * cr + 128) >> 8));
+            db[q] = (hz6_s16)((454 * cb + 128) >> 8);
+            hz6_u8 rmx = hz6_clamp_u8((hz6_s32)mx + dr[q]);
+            hz6_u8 gmx = hz6_clamp_u8((hz6_s32)mx + dg[q]);
+            if (rmx > max_rg) max_rg = rmx;
+            if (gmx > max_rg) max_rg = gmx;
+        }
+#endif
+
+        if (max_rg < 89U) {
+            if (block_size == 4U && b_rem == 4U) {
+                for (hz6_u32 q = 0U; q < 16U; q += 4U) {
+                    hz6_u32 gx1 = gx >> 1;
+                    if (gx1 < gw1) {
+                        acc_y[gx1] += (hz6_u32)y_sum4[q] + y_sum4[q + 1U];
+                    }
+                    ++gx;
+                    gx1 = gx >> 1;
+                    if (gx1 < gw1) {
+                        acc_y[gx1] += (hz6_u32)y_sum4[q + 2U] + y_sum4[q + 3U];
+                    }
+                    ++gx;
+                }
+            } else {
+                for (hz6_u32 q = 0U; q < 16U; ++q) {
+                    if (b_rem >= 2U) {
+                        hz6_u32 gx1 = gx >> 1;
+                        if (gx1 < gw1) acc_y[gx1] += (hz6_u32)y_sum4[q];
+                        b_rem -= 2U;
+                        if (b_rem == 0U) { ++gx; b_rem = block_size; }
+                    } else {
+                        hz6_u32 px = x + q * 2U;
+                        hz6_u32 gx1a = gx >> 1;
+                        if (gx1a < gw1) acc_y[gx1a] += (hz6_u32)y_row0[px] + y_row1[px];
+                        ++gx; b_rem = block_size - 1U;
+                        hz6_u32 gx1b = gx >> 1;
+                        if (gx1b < gw1) acc_y[gx1b] += (hz6_u32)y_row0[px + 1U] + y_row1[px + 1U];
+                        if (b_rem == 0U) { ++gx; b_rem = block_size; }
+                    }
+                }
+            }
+            continue;
+        }
+
+        for (hz6_u32 q = 0U; q < 16U; ++q) {
+            hz6_u32 px = x + q * 2U;
+            if (b_rem >= 2U) {
+                hz6_u32 gx_cur = gx;
+                hz6_u32 gx1_cur = gx_cur >> 1;
+                if (gx1_cur < gw1) acc_y[gx1_cur] += (hz6_u32)y_sum4[q];
+                hz6_u8 ra = hz6_clamp_u8((hz6_s32)y_avg[q] + dr[q]);
+                hz6_u8 ga = hz6_clamp_u8((hz6_s32)y_avg[q] + dg[q]);
+                if (y_span[q] <= 24U) {
+                    if (ra >= 89U || ga >= 89U) {
+                        hz6_u8 ba = hz6_clamp_u8((hz6_s32)y_avg[q] + db[q]);
+                        hz6_s1_eval_pixel_fast(ra, ga, ba, cfg, 4U,
+                                               gx_cur, gw, gx1_cur, gw1,
+                                               acc_r, max_r, hicnt_r, acc_sup, acc_g);
+                    }
+                } else {
+                    const hz6_u8 *rows[2] = { y_row0, y_row1 };
+                    for (hz6_u32 r = 0U; r < 2U; ++r) {
+                        for (hz6_u32 k = 0U; k < 2U; ++k) {
+                            hz6_s32 Y = (hz6_s32)rows[r][px + k];
+                            hz6_u8 r8 = hz6_clamp_u8(Y + dr[q]);
+                            hz6_u8 g8 = hz6_clamp_u8(Y + dg[q]);
+                            if (r8 >= 89U || g8 >= 89U) {
+                                hz6_u8 b8 = hz6_clamp_u8(Y + db[q]);
+                                hz6_s1_eval_pixel_fast(r8, g8, b8, cfg, 1U,
+                                                       gx_cur, gw, gx1_cur, gw1,
+                                                       acc_r, max_r, hicnt_r, acc_sup, acc_g);
+                            }
+                        }
+                    }
+                }
+                b_rem -= 2U;
+                if (b_rem == 0U) { ++gx; b_rem = block_size; }
+            } else {
+                const hz6_u8 *rows[2] = { y_row0, y_row1 };
+                for (hz6_u32 k = 0U; k < 2U; ++k) {
+                    hz6_u32 gx1 = gx >> 1;
+                    for (hz6_u32 r = 0U; r < 2U; ++r) {
+                        hz6_s32 Y = (hz6_s32)rows[r][px + k];
+                        if (gx1 < gw1) acc_y[gx1] += (hz6_u32)Y;
+                        hz6_u8 r8 = hz6_clamp_u8(Y + dr[q]);
+                        hz6_u8 g8 = hz6_clamp_u8(Y + dg[q]);
+                        if (r8 >= 89U || g8 >= 89U) {
+                            hz6_u8 b8 = hz6_clamp_u8(Y + db[q]);
+                            hz6_s1_eval_pixel_fast(r8, g8, b8, cfg, 1U,
+                                                   gx, gw, gx1, gw1,
+                                                   acc_r, max_r, hicnt_r, acc_sup, acc_g);
+                        }
+                    }
+                    if (--b_rem == 0U) { ++gx; b_rem = block_size; }
+                }
+            }
+        }
+    }
+
+    for (; x < width; x += 2U) {
+        hz6_s32 cb = (hz6_s32)c_row[x] - 128;
+        hz6_s32 cr = (hz6_s32)c_row[x + 1U] - 128;
+        hz6_s32 dr = (359 * cr + 128) >> 8;
+        hz6_s32 dg = -((88 * cb + 183 * cr + 128) >> 8);
+        hz6_s32 db = (454 * cb + 128) >> 8;
+        const hz6_u8 *rows[2] = { y_row0, y_row1 };
+        for (hz6_u32 k = 0U; k < 2U; ++k) {
+            hz6_u32 gx1 = gx >> 1;
+            for (hz6_u32 r = 0U; r < 2U; ++r) {
+                hz6_s32 Y = (hz6_s32)rows[r][x + k];
+                if (gx1 < gw1) acc_y[gx1] += (hz6_u32)Y;
+                hz6_u8 r8 = hz6_clamp_u8(Y + dr);
+                hz6_u8 g8 = hz6_clamp_u8(Y + dg);
+                if (r8 >= 89U || g8 >= 89U) {
+                    hz6_u8 b8 = hz6_clamp_u8(Y + db);
+                    hz6_s1_eval_pixel_fast(r8, g8, b8, cfg, 1U,
+                                           gx, gw, gx1, gw1,
+                                           acc_r, max_r, hicnt_r, acc_sup, acc_g);
+                }
+            }
+            if (--b_rem == 0U) { ++gx; b_rem = block_size; }
+        }
+    }
+}
+
+static inline hz6_u32 HZ6_LV_FN hz6_lut_dir_q8(const hz6_u8 tbl[257], hz6_u32 dh_r) {
+    if (dh_r >= 8192U) return (hz6_u32)tbl[256];
+    hz6_u32 idx = dh_r >> 5;
+    hz6_u32 f = dh_r & 31U;
+    return ((32U - f) * (hz6_u32)tbl[idx] + f * (hz6_u32)tbl[idx + 1U] + 16U) >> 5;
+}
+
+static inline void HZ6_LV_FN hz6_comp_fast_px(
+    hz6_s32 Y0, hz6_s32 dr, hz6_s32 dg, hz6_s32 db,
+    hz6_u32 add_r, hz6_u32 add_g, hz6_s32 bv, const Hz6CompCfg *cfg,
+    hz6_s32 *dY_out, hz6_s32 *dcb_out, hz6_s32 *dcr_out)
+{
+    hz6_u8 R = hz6_clamp_u8(Y0 + dr);
+    hz6_u8 G = hz6_clamp_u8(Y0 + dg);
+    hz6_u8 B = hz6_clamp_u8(Y0 + db);
+
+    if (R < 89U && G < 89U && add_r <= 146U && add_g == 0U) {
+        hz6_u32 dh_r = add_r >> 1;
+        hz6_u32 hr = g_v6_srgb_to_exp_q16[R];
+        hz6_u8 R_new = (dh_r == 0U) ? R : hz6_exp_to_srgb_fast(hr + dh_r, bv, cfg->dither_en);
+        if (R_new <= R) {
+            *dY_out = 0; *dcb_out = 0; *dcr_out = 0;
+            return;
+        }
+        hz6_u32 dh_g = (dh_r * cfg->rg_bleed_q8 + 128U) >> 8;
+        hz6_u32 hg = g_v6_srgb_to_exp_q16[G];
+        hz6_u8 G_new = (dh_g == 0U) ? G : hz6_exp_to_srgb_fast(hg + dh_g, bv, cfg->dither_en);
+        if (G_new < G) G_new = G;
+        *dY_out  = ((77 * (hz6_s32)R_new + 150 * (hz6_s32)G_new + 29 * (hz6_s32)B + 128) >> 8)
+                 - ((77 * (hz6_s32)R     + 150 * (hz6_s32)G     + 29 * (hz6_s32)B + 128) >> 8);
+        *dcb_out = ((-43 * (hz6_s32)R_new - 85 * (hz6_s32)G_new + 128 * (hz6_s32)B + 128) >> 8)
+                 - ((-43 * (hz6_s32)R     - 85 * (hz6_s32)G     + 128 * (hz6_s32)B + 128) >> 8);
+        *dcr_out = ((128 * (hz6_s32)R_new - 107 * (hz6_s32)G_new - 21 * (hz6_s32)B + 128) >> 8)
+                 - ((128 * (hz6_s32)R     - 107 * (hz6_s32)G     - 21 * (hz6_s32)B + 128) >> 8);
+        return;
+    }
+
+    hz6_u32 amb_r = 0U, amb_g = 0U;
+    hz6_u32 lg = 0U, lb = 0U;
+    hz6_s32 l_cached = 0;
+    if (R >= 89U || G >= 89U) {
+        hz6_u32 lr = g_v6_srgb_to_lin_q16[R];
+        lg = g_v6_srgb_to_lin_q16[G];
+        lb = g_v6_srgb_to_lin_q16[B];
+        l_cached = 1;
+        hz6_u32 warm_q8 = 256U;
+        if (lr * 4U < lb * 3U) {
+            if (lb > 0U) {
+                hz6_u32 t = hz6_div256_fast(lr, lb);
+                warm_q8 = (t * t + 128U) >> 8;
+            } else {
+                warm_q8 = 0U;
+            }
+        }
+        if (warm_q8 > 0U) {
+            hz6_u32 l_red_drv = (232U * lr + 24U * lg + 128U) >> 8;
+            hz6_u32 l_grn_drv = (54U * lr + 202U * lg + 128U) >> 8;
+            hz6_u32 sup_px = 0U;
+            hz6_u32 fr_px = hz6_eval_driver(l_red_drv, cfg->s1.knee_lo_r, cfg->s1.slope_cont_r,
+                                            cfg->s1.knee_hi_r, cfg->s1.inv_span_hi_r, cfg->s1.bquad_hi_r,
+                                            cfg->s1.knee_sup_r, cfg->s1.sup_boost_r, &sup_px);
+            hz6_u32 fg_px = hz6_eval_driver(l_grn_drv, cfg->s1.knee_lo_g, cfg->s1.slope_cont_g,
+                                            cfg->s1.knee_hi_g, cfg->s1.inv_span_hi_g, cfg->s1.bquad_hi_g,
+                                            65535U, 0U, (hz6_u32 *)0);
+            if (warm_q8 < 256U) {
+                fr_px  = (fr_px  * warm_q8 + 128U) >> 8;
+                sup_px = (sup_px * warm_q8 + 128U) >> 8;
+                fg_px  = (fg_px  * warm_q8 + 128U) >> 8;
+            }
+            hz6_u32 flat_tot_r = ((fr_px + ((sup_px * 28U + 128U) >> 8)) >> 4);
+            amb_r = (((hz6_u64)flat_tot_r * cfg->k_r_q12 + 2048ULL) >> 12);
+            amb_r = (amb_r * cfg->comp_gain_q8 + 32U) >> 6;
+            hz6_u32 flat_tot_g = fg_px >> 4;
+            amb_g = (((hz6_u64)flat_tot_g * cfg->k_g_q12 + 2048ULL) >> 12);
+            amb_g = (amb_g * cfg->comp_gain_q8 + 128U) >> 8;
+        }
+    }
+
+    hz6_u32 amb_r_thr = amb_r + (amb_r >> 2);
+    hz6_u32 amb_g_thr = amb_g + (amb_g >> 2);
+    hz6_u32 ex_r = (add_r > amb_r_thr) ? (add_r - amb_r_thr) : 0U;
+    hz6_u32 ex_g = (add_g > amb_g_thr) ? (add_g - amb_g_thr) : 0U;
+    if (ex_r == 0U && ex_g == 0U) {
+        *dY_out = 0; *dcb_out = 0; *dcr_out = 0;
+        return;
+    }
+
+    hz6_u32 hr = g_v6_srgb_to_exp_q16[R];
+    hz6_u32 hg = g_v6_srgb_to_exp_q16[G];
+    hz6_u32 hb = g_v6_srgb_to_exp_q16[B];
+
+    hz6_u32 dh_r = ex_r >> 1;
+    hz6_u32 spill = (dh_r > cfg->spill_thr) ? (((dh_r - cfg->spill_thr) * cfg->spill_q8 + 128U) >> 8) : 0U;
+    hz6_u32 dh_g = ((ex_g * cfg->g_ratio_q8 + 128U) >> 8) + ((dh_r * cfg->rg_bleed_q8 + 128U) >> 8) + spill;
+
+    hz6_u32 hr_out = hr + dh_r;
+    hz6_u32 hg_out = hg + dh_g;
+
+    hz6_u32 sub_b = 0U, sub_g = 0U;
+    hz6_u8 max_rg = (R > G) ? R : G;
+    if (dh_r > 73U && max_rg < 248U) {
+        if (!l_cached && B > G) {
+            lg = g_v6_srgb_to_lin_q16[G];
+            lb = g_v6_srgb_to_lin_q16[B];
+        }
+        hz6_u32 contrast_w = hz6_div256_fast(ex_r, ex_r + (amb_r << 1) + 128U);
+        hz6_u32 core_w = (max_rg <= 216U) ? 256U : (((248U - (hz6_u32)max_rg) * 256U) >> 5);
+        hz6_u32 veil_w = 256U;
+        if (B > G && lb > lg) {
+            hz6_u32 lg_reg = lg + 1536U;
+            hz6_u32 lg_lo = lg_reg + ((lg_reg * 3U) >> 2);
+            hz6_u32 lg_hi = (lg_reg << 1) + (lg_reg >> 1);
+            if (lb >= lg_hi) {
+                veil_w = 0U;
+            } else if (lb > lg_lo) {
+                veil_w = hz6_div256_fast(lg_hi - lb, lg_hi - lg_lo);
+            }
+        }
+        if (B > R) {
+            hz6_u32 sb = (hz6_u32)(B - R);
+            if (sb >= 92U) veil_w = 0U;
+            else if (sb > 60U) veil_w = (veil_w * (92U - sb) * 8U + 128U) >> 8;
+        }
+        hz6_u32 gate_q8 = (((veil_w * contrast_w + 128U) >> 8) * core_w + 128U) >> 8;
+        if (gate_q8 > 0U) {
+            hz6_u32 db_base = hz6_lut_dir_q8(g_v6_dir_b_q8, dh_r);
+            hz6_u32 frac_b_q8 = (db_base * cfg->dir_b_q8 + 128U) >> 8;
+            frac_b_q8 = (frac_b_q8 * gate_q8 + 128U) >> 8;
+            if (frac_b_q8 > 204U) frac_b_q8 = 204U;
+            sub_b = (hz6_u32)(((hz6_u64)hb * (hz6_u64)frac_b_q8 + 128ULL) >> 8);
+
+            hz6_u32 dg_base = hz6_lut_dir_q8(g_v6_dir_g_q8, dh_r);
+            hz6_u32 frac_g_q8 = (dg_base * cfg->dir_g_q8 + 128U) >> 8;
+            frac_g_q8 = (frac_g_q8 * gate_q8 + 128U) >> 8;
+            if (frac_g_q8 > 96U) frac_g_q8 = 96U;
+            sub_g = (hz6_u32)(((hz6_u64)hg * (hz6_u64)frac_g_q8 + 128ULL) >> 8);
+        }
+    }
+    hg_out = (hg_out > sub_g) ? (hg_out - sub_g) : 0U;
+    hz6_u32 hb_out = (hb > sub_b) ? (hb - sub_b) : 0U;
+
+    hz6_u8 R_new = (R >= 255U || hr_out == hr) ? R : hz6_exp_to_srgb_fast(hr_out, bv, cfg->dither_en);
+    hz6_u8 G_new = (hg_out == hg) ? G : hz6_exp_to_srgb_fast(hg_out, bv, cfg->dither_en);
+    hz6_u8 B_new = (hb_out == hb) ? B : hz6_exp_to_srgb_fast(hb_out, bv, cfg->dither_en);
+    if (hr_out >= hr && R_new < R) R_new = R;
+    if (hg_out >= hg && G_new < G) G_new = G;
+    if (hb_out <= hb && B_new > B) B_new = B;
+    if (R_new == R && G_new == G && B_new == B) {
+        *dY_out = 0; *dcb_out = 0; *dcr_out = 0;
+        return;
+    }
+
+    *dY_out  = ((77 * (hz6_s32)R_new + 150 * (hz6_s32)G_new + 29 * (hz6_s32)B_new + 128) >> 8)
+             - ((77 * (hz6_s32)R     + 150 * (hz6_s32)G     + 29 * (hz6_s32)B     + 128) >> 8);
+    *dcb_out = ((-43 * (hz6_s32)R_new - 85 * (hz6_s32)G_new + 128 * (hz6_s32)B_new + 128) >> 8)
+             - ((-43 * (hz6_s32)R     - 85 * (hz6_s32)G     + 128 * (hz6_s32)B     + 128) >> 8);
+    *dcr_out = ((128 * (hz6_s32)R_new - 107 * (hz6_s32)G_new - 21 * (hz6_s32)B_new + 128) >> 8)
+             - ((128 * (hz6_s32)R     - 107 * (hz6_s32)G     - 21 * (hz6_s32)B     + 128) >> 8);
+}
+
+HZ6_LINK void HZ6_LV_NOINL hz6_composite_nv12_pair_v6(
+    hz6_u8 *y_row0, hz6_u8 *y_row1, hz6_u8 *c_row,
+    const hz6_u16 *vr_q15, const hz6_u16 *vg_q15,
+    const hz6_u16 *gx_r, const hz6_u8 *fx_r,
+    const hz6_u16 *gx_g, const hz6_u8 *fx_g,
+    hz6_u16 *tile_sr, hz6_u16 *tile_sg,
+    hz6_u32 width, hz6_u32 u_idx,
+    const Hz6CompCfg *cfg)
+{
+    hz6_u32 cw = width >> 1;
+    hz6_u32 comp_gain_q8 = cfg->comp_gain_q8;
+
+    for (hz6_u32 t0 = 0U; t0 < cw; t0 += 512U) {
+        hz6_u32 tn = (cw - t0 < 512U) ? (cw - t0) : 512U;
+        for (hz6_u32 k = 0U; k < tn; ++k) {
+            hz6_u32 q = t0 + k;
+            hz6_u16 ir = gx_r[q];
+            hz6_u32 fr = fx_r[q];
+            tile_sr[k] = (hz6_u16)(((256U - fr) * (hz6_u32)vr_q15[ir] + fr * (hz6_u32)vr_q15[ir + 1U] + 128U) >> 8);
+            hz6_u16 ig = gx_g[q];
+            hz6_u32 fg = fx_g[q];
+            tile_sg[k] = (hz6_u16)(((256U - fg) * (hz6_u32)vg_q15[ig] + fg * (hz6_u32)vg_q15[ig + 1U] + 128U) >> 8);
+        }
+
+        hz6_u32 k = 0U;
+        for (; k + 8U <= tn; k += 8U) {
+#if HZ6_NEON
+            uint16x8_t vsr = hz6_ld1_u16(tile_sr + k);
+            uint16x8_t vsg = hz6_ld1_u16(tile_sg + k);
+            if (vmaxvq_u16(vorrq_u16(vsr, vsg)) == 0U) {
+                continue;
+            }
+#endif
+            hz6_u8 _Alignas(16) y_avg[8], y_span[8];
+            hz6_s16 _Alignas(16) dr[8], dg[8], db[8];
+            hz6_u32 px_base = (t0 + k) << 1;
+
+#if HZ6_NEON
+            hz6_s3_nv12_quad8_neon(y_row0 + px_base, y_row1 + px_base, c_row + px_base,
+                                   y_avg, y_span, dr, dg, db);
+#else
+            for (hz6_u32 j = 0U; j < 8U; ++j) {
+                hz6_u32 px = px_base + (j << 1);
+                hz6_u32 y0e = y_row0[px], y0o = y_row0[px + 1U];
+                hz6_u32 y1e = y_row1[px], y1o = y_row1[px + 1U];
+                hz6_u32 h0 = (y0e + y0o + 1U) >> 1;
+                hz6_u32 h1 = (y1e + y1o + 1U) >> 1;
+                y_avg[j] = (hz6_u8)((h0 + h1 + 1U) >> 1);
+                hz6_u32 mx = y0e > y0o ? y0e : y0o;
+                hz6_u32 mx2 = y1e > y1o ? y1e : y1o;
+                if (mx2 > mx) mx = mx2;
+                hz6_u32 mn = y0e < y0o ? y0e : y0o;
+                hz6_u32 mn2 = y1e < y1o ? y1e : y1o;
+                if (mn2 < mn) mn = mn2;
+                y_span[j] = (hz6_u8)(mx - mn);
+
+                hz6_s32 cb = (hz6_s32)c_row[px] - 128;
+                hz6_s32 cr = (hz6_s32)c_row[px + 1U] - 128;
+                dr[j] = (hz6_s16)((359 * cr + 128) >> 8);
+                dg[j] = (hz6_s16)(-((88 * cb + 183 * cr + 128) >> 8));
+                db[j] = (hz6_s16)((454 * cb + 128) >> 8);
+            }
+#endif
+
+            for (hz6_u32 j = 0U; j < 8U; ++j) {
+                hz6_u32 add_r = ((hz6_u32)tile_sr[k + j] * comp_gain_q8 + 32U) >> 6;
+                hz6_u32 add_g = ((hz6_u32)tile_sg[k + j] * comp_gain_q8 + 128U) >> 8;
+                if ((add_r | add_g) == 0U) continue;
+
+                hz6_u32 px = px_base + (j << 1);
+                if (y_span[j] <= 24U) {
+                    hz6_s32 bv = (hz6_s32)g_v6_bayer4[(u_idx << 1) & 3U][px & 3U];
+                    hz6_s32 dY = 0, dcb = 0, dcr = 0;
+                    hz6_comp_fast_px((hz6_s32)y_avg[j], dr[j], dg[j], db[j],
+                                     add_r, add_g, bv, cfg, &dY, &dcb, &dcr);
+                    if (dY != 0) {
+                        y_row0[px]      = hz6_clamp_u8((hz6_s32)y_row0[px]      + dY);
+                        y_row0[px + 1U] = hz6_clamp_u8((hz6_s32)y_row0[px + 1U] + dY);
+                        y_row1[px]      = hz6_clamp_u8((hz6_s32)y_row1[px]      + dY);
+                        y_row1[px + 1U] = hz6_clamp_u8((hz6_s32)y_row1[px + 1U] + dY);
+                    }
+                    if (dcb != 0 || dcr != 0) {
+                        c_row[px]      = hz6_clamp_u8((hz6_s32)c_row[px]      + dcb);
+                        c_row[px + 1U] = hz6_clamp_u8((hz6_s32)c_row[px + 1U] + dcr);
+                    }
+                } else {
+                    hz6_u8 *rows[2] = { y_row0, y_row1 };
+                    hz6_s32 dcb_sum = 0, dcr_sum = 0;
+                    hz6_u32 y0_base = u_idx << 1;
+                    for (hz6_u32 r = 0U; r < 2U; ++r) {
+                        for (hz6_u32 p = 0U; p < 2U; ++p) {
+                            hz6_u32 cur_x = px + p;
+                            hz6_s32 Y0 = (hz6_s32)rows[r][cur_x];
+                            hz6_s32 bv = (hz6_s32)g_v6_bayer4[(y0_base + r) & 3U][cur_x & 3U];
+                            hz6_s32 dY = 0, dcb = 0, dcr = 0;
+                            hz6_comp_fast_px(Y0, dr[j], dg[j], db[j],
+                                             add_r, add_g, bv, cfg, &dY, &dcb, &dcr);
+                            if (dY != 0) rows[r][cur_x] = hz6_clamp_u8(Y0 + dY);
+                            dcb_sum += dcb;
+                            dcr_sum += dcr;
+                        }
+                    }
+                    hz6_s32 dcb = (dcb_sum >= 0) ? ((dcb_sum + 2) >> 2) : -(((-dcb_sum) + 2) >> 2);
+                    hz6_s32 dcr = (dcr_sum >= 0) ? ((dcr_sum + 2) >> 2) : -(((-dcr_sum) + 2) >> 2);
+                    if (dcb != 0 || dcr != 0) {
+                        c_row[px]      = hz6_clamp_u8((hz6_s32)c_row[px]      + dcb);
+                        c_row[px + 1U] = hz6_clamp_u8((hz6_s32)c_row[px + 1U] + dcr);
+                    }
+                }
+            }
+        }
+
+        for (; k < tn; ++k) {
+            hz6_u32 add_r = ((hz6_u32)tile_sr[k] * comp_gain_q8 + 32U) >> 6;
+            hz6_u32 add_g = ((hz6_u32)tile_sg[k] * comp_gain_q8 + 128U) >> 8;
+            if ((add_r | add_g) == 0U) continue;
+            hz6_u32 px = (t0 + k) << 1;
+            hz6_s32 cbin = (hz6_s32)c_row[px] - 128;
+            hz6_s32 crin = (hz6_s32)c_row[px + 1U] - 128;
+            hz6_s32 dr = (359 * crin + 128) >> 8;
+            hz6_s32 dg = -((88 * cbin + 183 * crin + 128) >> 8);
+            hz6_s32 db = (454 * cbin + 128) >> 8;
+            hz6_u8 *rows[2] = { y_row0, y_row1 };
+            hz6_s32 dcb_sum = 0, dcr_sum = 0;
+            hz6_u32 y0_base = u_idx << 1;
+            for (hz6_u32 r = 0U; r < 2U; ++r) {
+                for (hz6_u32 p = 0U; p < 2U; ++p) {
+                    hz6_u32 cur_x = px + p;
+                    hz6_s32 Y0 = (hz6_s32)rows[r][cur_x];
+                    hz6_s32 bv = (hz6_s32)g_v6_bayer4[(y0_base + r) & 3U][cur_x & 3U];
+                    hz6_s32 dY = 0, dcb = 0, dcr = 0;
+                    hz6_comp_fast_px(Y0, dr, dg, db, add_r, add_g, bv, cfg, &dY, &dcb, &dcr);
+                    if (dY != 0) rows[r][cur_x] = hz6_clamp_u8(Y0 + dY);
+                    dcb_sum += dcb;
+                    dcr_sum += dcr;
+                }
+            }
+            hz6_s32 dcb = (dcb_sum >= 0) ? ((dcb_sum + 2) >> 2) : -(((-dcb_sum) + 2) >> 2);
+            hz6_s32 dcr = (dcr_sum >= 0) ? ((dcr_sum + 2) >> 2) : -(((-dcr_sum) + 2) >> 2);
+            if (dcb != 0 || dcr != 0) {
+                c_row[px]      = hz6_clamp_u8((hz6_s32)c_row[px]      + dcb);
+                c_row[px + 1U] = hz6_clamp_u8((hz6_s32)c_row[px + 1U] + dcr);
+            }
         }
     }
 }

@@ -1,10 +1,27 @@
 # Fork Changelog (`SweetSourFox/fenestra-z8` — `feat/red-halation-per-np3`)
 
-Native fork of [`YCX81/fenestra-z8`](https://github.com/YCX81/fenestra-z8) (`z8-c311` at [`ee81d18`](https://github.com/YCX81/fenestra-z8/commit/ee81d1801940205261907556d4a2089361e65a97)), adding Pre-LUT optical Red Halation, per-NP3 `hdf_style` slot persistence, and full QEMU 11.1.1 + 45.7 MP ARM64 NEON verification.
+Native fork of [`YCX81/fenestra-z8`](https://github.com/YCX81/fenestra-z8) (`z8-c311` at [`ee81d18`](https://github.com/YCX81/fenestra-z8/commit/ee81d1801940205261907556d4a2089361e65a97)), adding Pre-LUT optical Red Halation, per-NP3 `hdf_style` slot persistence, EVF routing fixes, and full QEMU 11.1.1 + 45.7 MP ARM64 NEON verification.
 
-> **Honesty & Verification Disclaimer**: All fork additions below are **verified exclusively in QEMU 11.1.1 (full-system `z8-qemu` & AArch64 `qemu-aarch64`), Host ASan+UBSan, and Unicorn R-X** (`physical_camera_verified = false`). Not yet flashed on physical Nikon Z8 hardware.
+> **Honesty & Verification Disclaimer**: Prior V6.1 integrated firmware (`Build ID 0x491a4084`) was flashed and confirmed working on physical Nikon Z8 hardware. The latest **V6.2 LivePerf build (`Build ID 0xbd3bc8c5` integrated / `0xb1f947f3` light)** is **verified across all 6 automated gates (host ASan+UBSan, Unicorn R-X, `run_safety_gate.py`, full-system `z8-qemu` LiveView + S&Q E2E + `sp-af` + 14-bit NEF `0-diff`)** (`physical_camera_verified = false`, pending user re-flash).
 
 ---
+
+## [`v71.7-r31-halation-v6.2`] - 2026-12-13
+
+### Added, Fixed & Verified (`Build ID 0xbd3bc8c5` integrated / `0xb1f947f3` light)
+- **Halation V6.1 + V6.2 LiveView Performance Optimization (`work/filmsim/src/hdf/z8_hdf_v6_halation.h`, `z8_hdf_v6_halation_kernels.h`)**:
+  - **Dual Explicitly Labeled CS800T Profiles + $C^\infty$ Smooth DIR**: `style=3` (`CS800T Strict Photoreal` / `"红晕·写实"`) and `style=4` (`CS800T Cinematic Aura` / `"红晕·电影"`) eliminate V6.0 binary iso-contours with smooth rational quadratic multiplicative DIR (`dh2 / (dh2 + 1200)`).
+  - **V6.2 LiveView NV12 Fast Path (`is_nv12 && width <= 1280`)**: Placed in `.v71r7_lut_core.halv6*` (`0x00ff7c <= 0x11000`), preserving **`.ext_menu = 0x2fec0 <= 0x32000`** (`8,512 B` free) and **`.filmsim = 0x26e00` (`4,608 B` free >= `4,096 B`)**, with `0` `.data`/`.bss`, `0` Q-spills, `0` FP ops, and zero UB (`bayer_val * 8` fix compiled to byte-identical `.o`).
+  - **Still NV16 Bit-Exact Parity + `3.31×–3.52×` LiveView TCG Speedup**: 45.7 MP Still remains `0-diff` vs V6.1 via Barrett `53000` multiply-shift & early skips; `1024×682` LCD TCG improves **`105.80 → 31.25 ms` (`3.39×` Strict)** and **`123.24 → 35.01 ms` (`3.52×` Aura)**; `1280×856` EVF TCG improves **`170.66 → 50.96 ms` (`3.35×`)** and **`193.23 → 58.35 ms` (`3.31×`)** (`Host == ARM64 Scalar == ARM64 NEON` bit-exact; `dY <= 0.227 / dUV <= 0.165` ADU vs V6.1).
+- **EVF Pre-LUT Aura & Wasted-XM6 Fix (`work/lut_preview/layer0_provider.c`)**:
+  - Replaced `& 0x3U == 3U` mask (which truncated `style=4` `0x42` to `0`) with `((wstate->hdf_level >> 4U) & 0x0FU) >= 3U`, gated `evf_async_capable` with `< 3U`, and passed `try_xm6_hdf = 0` when `hdf_style >= 3` to skip wasted XM6 invocations. Verified with GCC ASan+UBSan (`25/25` Layer 0 suites) and `0` SIMD/FP registers.
+- **All 6 Real-Camera Safety & Emulation Gates PASSED (`main SHA-256 a545d5d3...`, `Build ID 0xbd3bc8c5`)**:
+  - Gate 1 (`audit_z8_full_attribution.py`): `0` unattributed bytes, `.filmsim` free = `4,608 B`.
+  - Gate 2 (Host ASan+UBSan): 4/4 suites PASS (`test_np3_abi_v6_host`, `test_halation_v6_hdf_host`, `test_ext_cfg_host`, `test_sq_r31_host` 9/9).
+  - Gate 3 (ARM64 Unicorn R-X): `test_rom_ro_unicorn.py` (1024 Still+Live) + `1280×856` EVF NV12 `style=3/4` + `test_spaf_and_chain_unicorn.py` 3/3 + `test_sq_r31_unicorn.py` 9/9 + `test_nf_ptp_unicorn.py` 4/4.
+  - Gate 4 (`run_safety_gate.py`): `617/617` settings table, `hidden_bytes=0`, `z8_unknown=0`, `panics=0`.
+  - Gate 5 (`z8-qemu` full-system): 5/5 LiveView sessions (`layer0_grades` up **`3–4 → 10–12`**, `2.5×–3.33×` full-system cadence), Native S&Q E2E (`15` config saves `0` errors), `sp-af` + `SAFE.FLAG`, and 14-bit NEF **`0-diff` (`45,705,600` Bayer samples, `max_abs_diff=0`, `raw_side_0diff=True`)**.
+- **Updated Bilingual Docs & Companion Release**: Synced with [`SweetSourFox/open-camera-color-studio` `v3.3.0`](https://github.com/SweetSourFox/open-camera-color-studio/releases/tag/v3.3.0).
 
 ## [`v71.7-r31-halation-v5.2`] - 2026-12-13
 

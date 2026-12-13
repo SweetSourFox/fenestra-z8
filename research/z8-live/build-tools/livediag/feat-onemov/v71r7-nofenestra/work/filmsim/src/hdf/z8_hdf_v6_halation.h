@@ -107,11 +107,11 @@ static void HZ6_NOINL hz6_zero(void *dst, hz6_usize n) {
     for (hz6_usize i = nw << 2; i < n; ++i) vp[i] = 0U;
 }
 
-static inline int HZ6_FN hz6_is_cancelled(hz6_cancel_fn fn, void *ctx) {
+static inline int hz6_is_cancelled(hz6_cancel_fn fn, void *ctx) {
     return (fn && fn(ctx) != 0) ? 1 : 0;
 }
 
-static inline void HZ6_FN hz6_upsample_coord_q8(hz6_u32 dst_pos, hz6_u32 dst_n, hz6_u32 src_n,
+static inline void hz6_upsample_coord_q8(hz6_u32 dst_pos, hz6_u32 dst_n, hz6_u32 src_n,
                                          hz6_u16 *idx0, hz6_u8 *frac) {
     if (src_n <= 1U || dst_n == 0U) {
         *idx0 = 0U; *frac = 0U;
@@ -181,12 +181,39 @@ static void HZ6_NOINL hz6_s1_stripe_cb(void *opaque, hz6_u32 gy1_begin, hz6_u32 
                 wk->hicnt_r[gx] = 0U;
             }
 
-            for (hz6_u32 y = y_start; y < y_end; ++y) {
-                const hz6_u8 *yr = ws->y_plane + (hz6_usize)y * y_stride;
-                const hz6_u8 *cr = ws->uv_plane + (hz6_usize)(is_nv12 ? (y >> 1) : y) * c_stride;
-                hz6_s1_accum_row_v6(yr, cr, width, b, gw, gw1, &ws->s1_cfg,
-                                    wk->acc_r, wk->max_r, wk->hicnt_r,
-                                    wk->acc_sup, wk->acc_g, wk->acc_y);
+            if (is_nv12 && width <= 1280U) {
+                hz6_u32 y = y_start;
+                if ((y & 1U) != 0U && y < y_end) {
+                    const hz6_u8 *yr = ws->y_plane + (hz6_usize)y * y_stride;
+                    const hz6_u8 *cr = ws->uv_plane + (hz6_usize)(y >> 1) * c_stride;
+                    hz6_s1_accum_row_v6(yr, cr, width, b, gw, gw1, &ws->s1_cfg,
+                                        wk->acc_r, wk->max_r, wk->hicnt_r,
+                                        wk->acc_sup, wk->acc_g, wk->acc_y);
+                    ++y;
+                }
+                for (; y + 1U < y_end; y += 2U) {
+                    const hz6_u8 *yr0 = ws->y_plane + (hz6_usize)y * y_stride;
+                    const hz6_u8 *yr1 = yr0 + y_stride;
+                    const hz6_u8 *cr = ws->uv_plane + (hz6_usize)(y >> 1) * c_stride;
+                    hz6_s1_accum_rowpair_nv12_v6(yr0, yr1, cr, width, b, gw, gw1, &ws->s1_cfg,
+                                                 wk->acc_r, wk->max_r, wk->hicnt_r,
+                                                 wk->acc_sup, wk->acc_g, wk->acc_y);
+                }
+                if (y < y_end) {
+                    const hz6_u8 *yr = ws->y_plane + (hz6_usize)y * y_stride;
+                    const hz6_u8 *cr = ws->uv_plane + (hz6_usize)(y >> 1) * c_stride;
+                    hz6_s1_accum_row_v6(yr, cr, width, b, gw, gw1, &ws->s1_cfg,
+                                        wk->acc_r, wk->max_r, wk->hicnt_r,
+                                        wk->acc_sup, wk->acc_g, wk->acc_y);
+                }
+            } else {
+                for (hz6_u32 y = y_start; y < y_end; ++y) {
+                    const hz6_u8 *yr = ws->y_plane + (hz6_usize)y * y_stride;
+                    const hz6_u8 *cr = ws->uv_plane + (hz6_usize)(is_nv12 ? (y >> 1) : y) * c_stride;
+                    hz6_s1_accum_row_v6(yr, cr, width, b, gw, gw1, &ws->s1_cfg,
+                                        wk->acc_r, wk->max_r, wk->hicnt_r,
+                                        wk->acc_sup, wk->acc_g, wk->acc_y);
+                }
             }
 
             hz6_u16 *gr = ws->grid_r + (hz6_usize)gy * gws;
@@ -257,6 +284,38 @@ static void HZ6_NOINL hz6_s3_stripe_cb(void *opaque, hz6_u32 unit_begin, hz6_u32
                 return;
             }
         }
+        if (is_nv12 && width <= 1280U) {
+            hz6_u32 y0 = u * 2U;
+            if (y0 >= height) continue;
+            hz6_u32 units = (height + 1U) >> 1;
+            hz6_u16 yr0, yg0;
+            hz6_u8 fyr, fyg;
+            hz6_upsample_coord_q8(u, units, gh, &yr0, &fyr);
+            hz6_upsample_coord_q8(u, units, gh1, &yg0, &fyg);
+            hz6_u32 yr1 = ((hz6_u32)yr0 + 1U < gh) ? ((hz6_u32)yr0 + 1U) : (hz6_u32)yr0;
+            hz6_u32 yg1 = ((hz6_u32)yg0 + 1U < gh1) ? ((hz6_u32)yg0 + 1U) : (hz6_u32)yg0;
+
+            hz6_vlerp_row_u16_v6(ws->grid_r + (hz6_usize)yr0 * gws,
+                                 ws->grid_r + (hz6_usize)yr1 * gws,
+                                 fyr, wk->vrow_r, gw);
+            wk->vrow_r[gw] = wk->vrow_r[gw - 1U];
+
+            hz6_vlerp_row_u16_v6(ws->grid_g + (hz6_usize)yg0 * gws1,
+                                 ws->grid_g + (hz6_usize)yg1 * gws1,
+                                 fyg, wk->vrow_g, gw1);
+            wk->vrow_g[gw1] = wk->vrow_g[gw1 - 1U];
+
+            hz6_u8 *y_row0 = ws->y_plane + (hz6_usize)y0 * y_stride;
+            hz6_u8 *y_row1 = (y0 + 1U < height) ? (y_row0 + y_stride) : y_row0;
+            hz6_u8 *c_row  = ws->uv_plane + (hz6_usize)u * c_stride;
+            hz6_composite_nv12_pair_v6(y_row0, y_row1, c_row,
+                                       wk->vrow_r, wk->vrow_g,
+                                       ws->u.s3.gx_arr_r, ws->u.s3.fx_arr_r,
+                                       ws->u.s3.gx_arr_g, ws->u.s3.fx_arr_g,
+                                       wk->tile_sr, wk->tile_sg,
+                                       width, u, &ws->comp_cfg);
+            continue;
+        }
         hz6_u32 y_rep = is_nv12 ? 2U : 1U;
         for (hz6_u32 sub = 0U; sub < y_rep; ++sub) {
             hz6_u32 y = is_nv12 ? (u * 2U + sub) : u;
@@ -269,18 +328,14 @@ static void HZ6_NOINL hz6_s3_stripe_cb(void *opaque, hz6_u32 unit_begin, hz6_u32
             hz6_u32 yr1 = ((hz6_u32)yr0 + 1U < gh) ? ((hz6_u32)yr0 + 1U) : (hz6_u32)yr0;
             hz6_u32 yg1 = ((hz6_u32)yg0 + 1U < gh1) ? ((hz6_u32)yg0 + 1U) : (hz6_u32)yg0;
 
-            const hz6_u16 *ra = ws->grid_r + (hz6_usize)yr0 * gws;
-            const hz6_u16 *rb = ws->grid_r + (hz6_usize)yr1 * gws;
-            for (hz6_u32 gx = 0U; gx < gw; ++gx) {
-                wk->vrow_r[gx] = (hz6_u16)(((256U - (hz6_u32)fyr) * ra[gx] + (hz6_u32)fyr * rb[gx] + 128U) >> 8);
-            }
+            hz6_vlerp_row_u16_v6(ws->grid_r + (hz6_usize)yr0 * gws,
+                                 ws->grid_r + (hz6_usize)yr1 * gws,
+                                 fyr, wk->vrow_r, gw);
             wk->vrow_r[gw] = wk->vrow_r[gw - 1U];
 
-            const hz6_u16 *ga = ws->grid_g + (hz6_usize)yg0 * gws1;
-            const hz6_u16 *gb = ws->grid_g + (hz6_usize)yg1 * gws1;
-            for (hz6_u32 gx = 0U; gx < gw1; ++gx) {
-                wk->vrow_g[gx] = (hz6_u16)(((256U - (hz6_u32)fyg) * ga[gx] + (hz6_u32)fyg * gb[gx] + 128U) >> 8);
-            }
+            hz6_vlerp_row_u16_v6(ws->grid_g + (hz6_usize)yg0 * gws1,
+                                 ws->grid_g + (hz6_usize)yg1 * gws1,
+                                 fyg, wk->vrow_g, gw1);
             wk->vrow_g[gw1] = wk->vrow_g[gw1 - 1U];
 
             hz6_u32 chroma_mode = 0U;
@@ -436,7 +491,7 @@ static int HZ6_NOINL z8_halation_v6_apply_strided(
 #ifdef HZ6_HAVE_SMP
     if (use_smp) {
         (void)v71r7_smp_ensure_started();
-        if (v71r7_smp_run_stripes_copy(UINT64_C(0x02000000), gh1, 12U,
+        if (v71r7_smp_run_stripes_copy(UINT64_C(0x02000000), gh1, 8U,
                                        hz6_s1_stripe_cb, &sjob, sizeof(sjob), 4U) != 0) {
             hz6_s1_stripe_cb(&sjob, 0U, gh1, 0U);
         }
@@ -548,8 +603,9 @@ static int HZ6_NOINL z8_halation_v6_apply_strided(
     if (hz6_is_cancelled(cancelled, cancel_ctx)) return 2;
 
     /* ---- Stage 3: Exposure-Domain Superposition + Chroma-Safe Composite (SMP 2-Core when active) ---- */
-    hz6_build_upsample_map(width, gw,  ws->u.s3.gx_arr_r, ws->u.s3.fx_arr_r);
-    hz6_build_upsample_map(width, gw1, ws->u.s3.gx_arr_g, ws->u.s3.fx_arr_g);
+    hz6_u32 map_w = (is_nv12 && width <= 1280U) ? (width >> 1) : width;
+    hz6_build_upsample_map(map_w, gw,  ws->u.s3.gx_arr_r, ws->u.s3.fx_arr_r);
+    hz6_build_upsample_map(map_w, gw1, ws->u.s3.gx_arr_g, ws->u.s3.fx_arr_g);
 
     hz6_u32 units = is_nv12 ? ((height + 1U) >> 1) : height;
 #ifdef HZ6_HAVE_SMP

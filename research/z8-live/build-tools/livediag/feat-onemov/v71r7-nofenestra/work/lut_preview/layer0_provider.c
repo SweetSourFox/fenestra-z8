@@ -3527,8 +3527,9 @@ uint32_t layer0_render_bank(Layer0Ctx *s, const Stage *stage, const SourcePlanes
     }
 
     /* Stage 1: Ricoh Optical HDF (XM6 Core 0 Slot 41 w/ fused Grain+Tee or ARM NEON fallback). */
+    int try_xm6_hdf = (((wstate->hdf_level >> 4U) & 0x0FU) >= 3U) ? 0 : 1;
     uint32_t rc = layer0_run_hdf_sync(s, &cancel, bank, bank_y, bank_uv, g, stage->ticket,
-                                      wops, has_wops, wstate, 1 /* try_xm6_begin_finish */,
+                                      wops, has_wops, wstate, try_xm6_hdf,
                                       0 /* xm6_already_attempted */,
                                       want_lut_gen, cap_evidence, live_reused,
                                       &stages_applied, &hdf_us, &xm6_hdf_used, &fused);
@@ -3962,7 +3963,8 @@ static __attribute__((noinline)) uint32_t make_frame(Layer0Ctx *s, int lut_activ
                             wops->poll_hdf_done != NULL &&
                             wops->finish_hdf_nv12 != NULL &&
                             wstate->hdf_level > 0U &&
-                            wstate->xm6_mode == 0U;
+                            wstate->xm6_mode == 0U &&
+                            (((wstate->hdf_level >> 4U) & 0x0FU) < 3U);
 
     FxZ8LutIoGate *gate = v71r7_io_gate();
     PendingXm6Frame pend;
@@ -4345,7 +4347,7 @@ static __attribute__((noinline)) uint32_t make_frame(Layer0Ctx *s, int lut_activ
 
         uint64_t part2_start = l0_ticks();
         if (rc == V71R7_L0_OK && eff_lut_active && lut_done_row == 0U &&
-            wstate->active && ((wstate->hdf_level >> 4U) & 0x3U) == 3U &&
+            wstate->active && ((wstate->hdf_level >> 4U) & 0x0FU) >= 3U &&
             (wstate->hdf_level & 0x0FU) > 0U && !(stages_applied & V71R7_L0_STAGE_HDF)) {
             int dummy_xm6 = 0;
             uint32_t pre_hdf_us = 0U;
