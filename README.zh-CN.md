@@ -1,6 +1,6 @@
 # Fenestra for Nikon Z8 (`C3.11`) — `feat/red-halation-per-np3` 分支版
 
-[English](README.md) | **简体中文** · [物理胶片配比与 HDR/HEIF 兼容说明](docs/features-and-usage.zh-CN.md#a52-物理胶片直出配方推荐cube-lut--红晕风格与档位--胶片颗粒) · [分支更新日志 (`v71.7-r31-halation-v6.2`)](CHANGELOG-FORK.md) · [Halation V6.2 固件内联实现](research/z8-live/build-tools/livediag/feat-onemov/v71r7-nofenestra/work/filmsim/src/hdf/z8_hdf_v6_halation.h) · [配套 MIT 色彩工作台 (`open-camera-color-studio v3.3.0`)](https://github.com/SweetSourFox/open-camera-color-studio) · [详细使用教程 (中文)](docs/features-and-usage.zh-CN.md)
+[English](README.md) | **简体中文** · [物理胶片配比与 HDR/HEIF 兼容说明](docs/features-and-usage.zh-CN.md#a52-物理胶片直出配方推荐cube-lut--红晕风格与档位--胶片颗粒) · [分支更新日志 (`v71.7-r31-halation-v6.2`)](CHANGELOG-FORK.md) · [Halation V6.2 固件内联实现](research/z8-live/build-tools/livediag/feat-onemov/v71r7-nofenestra/work/filmsim/src/hdf/z8_hdf_v6_halation.h) · [配套色彩工作台 (`open-camera-color-studio`, CC BY-NC-SA 4.0 + EXCEPTIONS.md)](https://github.com/SweetSourFox/open-camera-color-studio) · [详细使用教程 (中文)](docs/features-and-usage.zh-CN.md)
 
 [![Fork License](https://img.shields.io/badge/License-CC_BY--NC--SA_4.0_%2B_EXCEPTIONS.md-blue.svg)](LICENSE)
 [![Fork Release](https://img.shields.io/badge/Fork_Release-v71.7--r31--halation--v6.2-orange.svg)](CHANGELOG-FORK.md)
@@ -75,14 +75,14 @@
 | **银盐颗粒亮度加权包络** | 全亮区均匀颗粒 | 全亮区均匀颗粒 | **NegGrain V2：暗部/中灰显影扎实、过曝高光自然收口** |
 | **8-bit 色彩平滑度（无断层）** | 标准 33³ | 标准 33³ | **562 项高精度 LUT + 单调量化（`max_step=1.0 ADU`, `B-P=0`）** |
 
-### 4. 存储卡目录示例与配套 MIT 色彩工作台（`v3.3.0`）
+### 4. 存储卡目录示例与配套色彩工作台（`CC BY-NC-SA 4.0 + EXCEPTIONS.md`）
 
-所有 MIT 纯净开源预设（满足嵌入式 `cube.c` `<= 33³`, `<= 2 MiB` 约束的 `.cube`、`0310 .NP3`、验卡脚本 `verify_z8_card.py` 及实测 NPS `ZFG1` 颗粒构建脚本）维护于配套仓库 [`SweetSourFox/open-camera-color-studio`](https://github.com/SweetSourFox/open-camera-color-studio)（`v3.3.0`）；完整 **LUT ↔ 红晕 ↔ 颗粒物理配方推荐与 HDR/HEIF 支持说明** 见 [第 A.5.2 / A.5.3 节](docs/features-and-usage.zh-CN.md#a52-物理胶片直出配方推荐cube-lut--红晕风格与档位--胶片颗粒)：
+所有净室开源预设（满足嵌入式 `cube.c` `<= 33³`, `<= 2 MiB` 约束的 `.cube`、`0310 .NP3`、验卡脚本 `verify_z8_card.py` 及实测 NPS `ZFG1` 颗粒构建脚本）维护于同协议配套仓库 [`SweetSourFox/open-camera-color-studio`](https://github.com/SweetSourFox/open-camera-color-studio)（`CC BY-NC-SA 4.0 + EXCEPTIONS.md`）；完整 **LUT ↔ 红晕 ↔ 颗粒物理配方推荐与 HDR/HEIF 支持说明** 见 [第 A.5.2 / A.5.3 节](docs/features-and-usage.zh-CN.md#a52-物理胶片直出配方推荐cube-lut--红晕风格与档位--胶片颗粒)：
 
 ```text
 <SD 或 CFexpress 存储卡根目录>/
 ├── FENESTRA/
-│   ├── ZF_GRAIN.BIN                     # 使用 MIT 脚本 gen_opensource_zfg1.py / build_stock_zfg1_grain.py 本地生成
+│   ├── ZF_GRAIN.BIN                     # 使用净室脚本 gen_opensource_zfg1.py / build_stock_zfg1_grain.py 本地生成
 │   ├── FLMSIM0.CFG                      # 颗粒强度/尺寸 + hdf_style=3/4 (V6.2 红晕), hdf_level=1..3
 │   ├── FLMREC0.CFG                      # 776 B 单槽 NP3 配方表（第 7 字节保存单槽 hdf_style）
 │   ├── FXPHOTO0.CFG                     # 当前 LUT 指向 -> LUTS\V5\CS800T_DirNeg_V5.cube

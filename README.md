@@ -1,6 +1,6 @@
 # Fenestra for Nikon Z8 (`C3.11`) — `feat/red-halation-per-np3` Fork
 
-**English** | [简体中文](README.zh-CN.md) · [Physical Film Pairing & HDR Guide](docs/features-and-usage.md#a52-physical-film-stock-pairing-guide-cube-lut--halation-stylelevel--film-grain) · [Fork Changelog (`v71.7-r31-halation-v6.2`)](CHANGELOG-FORK.md) · [Halation V6.2 Firmware Header](research/z8-live/build-tools/livediag/feat-onemov/v71r7-nofenestra/work/filmsim/src/hdf/z8_hdf_v6_halation.h) · [Companion MIT Studio (`open-camera-color-studio v3.3.0`)](https://github.com/SweetSourFox/open-camera-color-studio) · [Complete Feature & Menu Reference (EN)](docs/features-and-usage.md)
+**English** | [简体中文](README.zh-CN.md) · [Physical Film Pairing & HDR Guide](docs/features-and-usage.md#a52-physical-film-stock-pairing-guide-cube-lut--halation-stylelevel--film-grain) · [Fork Changelog (`v71.7-r31-halation-v6.2`)](CHANGELOG-FORK.md) · [Halation V6.2 Firmware Header](research/z8-live/build-tools/livediag/feat-onemov/v71r7-nofenestra/work/filmsim/src/hdf/z8_hdf_v6_halation.h) · [Companion Color Studio (`open-camera-color-studio`, CC BY-NC-SA 4.0 + EXCEPTIONS.md)](https://github.com/SweetSourFox/open-camera-color-studio) · [Complete Feature & Menu Reference (EN)](docs/features-and-usage.md)
 
 [![Fork License](https://img.shields.io/badge/License-CC_BY--NC--SA_4.0_%2B_EXCEPTIONS.md-blue.svg)](LICENSE)
 [![Fork Release](https://img.shields.io/badge/Fork_Release-v71.7--r31--halation--v6.2-orange.svg)](CHANGELOG-FORK.md)
@@ -76,12 +76,12 @@ Sensor / Raw NV16 / LiveView NV12 (1024×682 LCD & 1280×856 EVF)
 
 ### 4. Example Virtual Card Layout & Preset Pairing (Companion Studio `v3.3.0`)
 
-Download clean-room MIT `.NP3`, `33³ .cube` (with `< 2 MiB`, `33³` embedded `cube.c` guarantees), `verify_z8_card.py`, and empirical NPS `ZFG1` generator scripts from [`SweetSourFox/open-camera-color-studio`](https://github.com/SweetSourFox/open-camera-color-studio) (`v3.3.0`), and see [Section A.5.2 & A.5.3](docs/features-and-usage.md#a52-physical-film-stock-pairing-guide-cube-lut--halation-stylelevel--film-grain) for the **complete LUT ↔ Halation ↔ Film Grain pairing matrix & HDR/HEIF compatibility**:
+Download clean-room `.NP3`, `33³ .cube` (with `< 2 MiB`, `33³` embedded `cube.c` guarantees), `verify_z8_card.py`, and empirical NPS `ZFG1` generator scripts from [`SweetSourFox/open-camera-color-studio`](https://github.com/SweetSourFox/open-camera-color-studio) (`CC BY-NC-SA 4.0 + EXCEPTIONS.md`), and see [Section A.5.2 & A.5.3](docs/features-and-usage.md#a52-physical-film-stock-pairing-guide-cube-lut--halation-stylelevel--film-grain) for the **complete LUT ↔ Halation ↔ Film Grain pairing matrix & HDR/HEIF compatibility**:
 
 ```text
 <SD or CFexpress Card Root>/
 ├── FENESTRA/
-│   ├── ZF_GRAIN.BIN                     # Built locally via MIT gen_opensource_zfg1.py / build_stock_zfg1_grain.py
+│   ├── ZF_GRAIN.BIN                     # Built locally via clean-room gen_opensource_zfg1.py / build_stock_zfg1_grain.py
 │   ├── FLMSIM0.CFG                      # Film grain + hdf_style=3/4 (V6.2 Red Halation), hdf_level=1..3
 │   ├── FLMREC0.CFG                      # 776 B per-NP3 recipe table (byte 7 stores per-slot hdf_style)
 │   ├── FXPHOTO0.CFG                     # Active still/live 3D LUT pointer -> LUTS\V5\CS800T_DirNeg_V5.cube
