@@ -40,6 +40,7 @@ static int map_grain_rc(int rc)
     case Z8_ZF_GRAIN_DISABLED:        return Z8_FS_INT_BYPASS;
     case Z8_ZF_GRAIN_CANCELLED:       return Z8_FS_INT_CANCELLED;
     case Z8_ZF_GRAIN_CANCELLED_DIRTY: return Z8_FS_INT_CANCELLED_DIRTY;
+    case Z8_ZF_GRAIN_HUNG_SMP:        return Z8_FS_INT_HUNG_SMP;
     case Z8_ZF_GRAIN_E_FORMAT:        return Z8_FS_INT_E_FORMAT;
     case Z8_ZF_GRAIN_E_CAPACITY:      return Z8_FS_INT_E_CAPACITY;
     case Z8_ZF_GRAIN_E_ALIAS:         return Z8_FS_INT_E_ALIAS;

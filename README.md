@@ -1,62 +1,65 @@
 # Fenestra for Nikon Z8 (`C3.11`) — `feat/red-halation-per-np3` Fork
 
-**English** | [简体中文](README.zh-CN.md) · [Physical Film Pairing & HDR Guide](docs/features-and-usage.md#a52-physical-film-stock-pairing-guide-cube-lut--halation-stylelevel--film-grain) · [Fork Changelog (`v71.7-r31-halation-v6.2`)](CHANGELOG-FORK.md) · [Halation V6.2 Firmware Header](research/z8-live/build-tools/livediag/feat-onemov/v71r7-nofenestra/work/filmsim/src/hdf/z8_hdf_v6_halation.h) · [Companion Color Studio (`open-camera-color-studio`, CC BY-NC-SA 4.0 + EXCEPTIONS.md)](https://github.com/SweetSourFox/open-camera-color-studio) · [Complete Feature & Menu Reference (EN)](docs/features-and-usage.md)
+**English** | [简体中文](README.zh-CN.md) · [Physical Film Pairing & HDR Guide](docs/features-and-usage.md#a52-physical-film-stock-pairing-guide-cube-lut--halation-stylelevel--film-grain) · [Fork Changelog (`v71.7-r31-halation-v6.5`)](CHANGELOG-FORK.md) · [Halation V6.5 Firmware Header](research/z8-live/build-tools/livediag/feat-onemov/v71r7-nofenestra/work/filmsim/src/hdf/z8_hdf_v6_halation.h) · [Companion Color Studio (`open-camera-color-studio`, CC BY-NC-SA 4.0 + EXCEPTIONS.md)](https://github.com/SweetSourFox/open-camera-color-studio) · [Complete Feature & Menu Reference (EN)](docs/features-and-usage.md)
 
 [![Fork License](https://img.shields.io/badge/License-CC_BY--NC--SA_4.0_%2B_EXCEPTIONS.md-blue.svg)](LICENSE)
-[![Fork Release](https://img.shields.io/badge/Fork_Release-v71.7--r31--halation--v6.2-orange.svg)](CHANGELOG-FORK.md)
+[![Fork Release](https://img.shields.io/badge/Fork_Release-v71.7--r31--halation--v6.5-orange.svg)](CHANGELOG-FORK.md)
 [![QEMU Verified](https://img.shields.io/badge/QEMU_11.1.1-Verified_(6_Gates_PASS)-brightgreen.svg)](CHANGELOG-FORK.md)
-[![Physical Camera](https://img.shields.io/badge/Physical_Z8_Hardware-V6.1_0x491a4084_Verified_%7C_V6.2_Pending_Reflash-yellow.svg)](CHANGELOG-FORK.md)
+[![Physical Camera](https://img.shields.io/badge/Physical_Z8_Hardware-V6.1_0x491a4084_Verified_%7C_V6.5_Pending_Reflash-yellow.svg)](CHANGELOG-FORK.md)
 
 > [!WARNING]
-> **Fork Verification & Attribution Notice (`V6.2 LivePerf: physical_camera_verified = false`)**
-> - This branch (**`SweetSourFox/fenestra-z8` → `feat/red-halation-per-np3`**) forks [`YCX81/fenestra-z8`](https://github.com/YCX81/fenestra-z8) (`z8-c311` at [`ee81d18`](https://github.com/YCX81/fenestra-z8/commit/ee81d1801940205261907556d4a2089361e65a97)), integrating **Per-NP3 `hdf_style` slot persistence** (`1026427`), **Dual-Profile Pre-LUT Halation V6.1/V6.2 (`style=3` CS800T Strict Photoreal & `style=4` CS800T Cinematic Aura, `z8_hdf_v6_halation.h` + NEON/2-SMP)**, **EVF Pre-LUT Aura `0x0FU` + XM6-skip fix (`layer0_provider.c`)**, and **Shadow-Weighted Negative Film Grain V2 (`z8_zf_grain.c` / `live_scale_neon.c`)** directly into `v71r7-nofenestra` (`Build ID 0xbd3bc8c5` integrated / `0xb1f947f3` light, `Stage 0 EXACT MATCH`, `.filmsim` `4,608 B` free, `0` `.data`/`.bss`, `0` Q-spills, `0` FP ops).
-> - **Physical Z8 status**: The prior integrated V6.1 build (`Build ID 0x491a4084`) was flashed and confirmed working on a physical Nikon Z8 camera. The new **V6.2 LivePerf (`0xbd3bc8c5`)** optimization + EVF fix has passed all 6 automated verification gates (full attribution audit, GCC ASan+UBSan, Unicorn R-X `1024/1280` NV12 + `sp-af` + Native S&Q + ReadOnly PTP, 617-entry hardware safety gate, full-system `z8-qemu` LiveView + S&Q + `sp-af`/`SAFE.FLAG` + 14-bit NEF `0-diff`), and is **emulation-verified (`physical_camera_verified = false`) pending user re-flash**.
+> **Fork Verification & Attribution Notice (`V6.5 StillPerf: physical_camera_verified = false`)**
+> - This branch (**`SweetSourFox/fenestra-z8` → `feat/red-halation-per-np3`**) forks [`YCX81/fenestra-z8`](https://github.com/YCX81/fenestra-z8) (`z8-c311` at [`ee81d18`](https://github.com/YCX81/fenestra-z8/commit/ee81d1801940205261907556d4a2089361e65a97)), integrating **Per-NP3 `hdf_style` slot persistence** (`1026427`), **Dual-Profile Pre-LUT Halation V6.5 StillPerf + V6.2 LivePerf (`style=3` CS800T Strict Photoreal & `style=4` CS800T Cinematic Aura, `4.77×` 0-diff 45.7 MP Still + `3.5×` LiveView)**, **Zero-Stall 64-bit SWAR 3D LUT (`2.82×` 0-diff)**, **3-Core SMP NegGrain V2 (`2.19×–2.38×` 0-diff)**, **Split Y/UV D-Cache Coordinator (`-33%~-40%` cleans)**, and **EVF Pre-LUT Aura `0x0FU` + XM6-skip fix (`layer0_provider.c`)** directly into `v71r7-nofenestra` (`Build ID 0x012bdc34` integrated / `0x43970c27` light, `Stage 0 EXACT MATCH`, `.filmsim` `5,920 B` free, all 4 RX banks `> 4 KiB` free, `0` `.data`/`.bss`, `0` Q-spills, `0` FP ops).
+> - **Physical Z8 status**: The prior integrated V6.1 build (`Build ID 0x491a4084`) was flashed and confirmed working on a physical Nikon Z8 camera. The new **V6.5 StillPerf (`0x012bdc34`)** build (**`4.23×`** combined 45.7 MP still compute speedup, `17/17` buffers bit-exact `0-diff`) has passed all 6 automated verification gates (full attribution audit, GCC ASan+UBSan, Unicorn R-X + strict alignment + `sp-af` + Native S&Q + ReadOnly PTP, 617-entry hardware safety gate, full-system `z8-qemu` LiveView + S&Q + `sp-af`/`SAFE.FLAG` + 14-bit NEF `0-diff`), and is **emulation-verified (`physical_camera_verified = false`) pending user re-flash**.
 > - Preserves upstream **`CC BY-NC-SA 4.0 + EXCEPTIONS.md`** (commercial photography explicitly allowed) and **`GPL-3.0-only`** (`layer0_provider.c`). Full-res neon test photos below are **CC BY 4.0** by `4300streetcar` via Wikimedia Commons (*Veggie Galaxy*, `8256×5504`; *Tainan Street Traffic*, `8234×5490`).
 
 ---
 
-## SweetSourFox Fork Extensions: Halation V6.2 LivePerf (`3.3×–3.5×`), EVF Aura Fix & Dual CS800T Profiles
+## SweetSourFox Fork Extensions: V6.5 StillPerf (`4.23×` Combined 0-Diff Still) + V6.2 LivePerf (`3.5×` LiveView)
 
 ### 1. In-Camera Pipeline Architecture & Compiled Firmware Integration
 
 ```text
-Sensor / Raw NV16 / LiveView NV12 (1024×682 LCD & 1280×856 EVF)
+Sensor / Raw NV16 (45.7 MP Still) / LiveView NV12 (1024×682 LCD & 1280×856 EVF)
    │
-   ├─► [1. Pre-LUT Halation V6.1 + V6.2 LivePerf]  (z8_hdf_v6_halation.h via z8_hdf.c + layer0_provider.c)
+   ├─► [1. Pre-LUT Halation V6.5 StillPerf + V6.2 LivePerf]  (z8_hdf_v6_halation.h via z8_hdf.c + layer0_provider.c)
    │      style=3: CS800T Strict Photoreal ("红晕·写实")  |  style=4: CS800T Cinematic Aura ("红晕·电影")
-   │      Compiled in .ext_menu (0x2fec0 <= 0x32000) + .filmsim (0x26e00, 4,608 B free) + .v71r7_lut_core.halv6* (0x00ff7c)
-   │      layer0_provider.c fixed: (((hdf_level >> 4U) & 0x0FU) >= 3U) avoids truncating style=4 & skips empty XM6 call
-   │      V6.2 LiveView fast path: 3.31×–3.52× TCG speedup (31.25 / 35.01 ms @ 1024×682; 50.96 / 58.35 ms @ 1280×856)
-   │      45.7 MP Still NV16 stays bit-exact 0-diff vs V6.1; ARM64 == Host exact; 0 FP ops; 0 Q-spills; 0 UB
+   │      Still NV16 (0-diff vs V6.1): 3-core JPEG SMP + NEON S1 dark-skip + 8-px hlerp + leaf dark comp + 22.4 KiB Hz6ExpLut
+   │        45.7 MP TCG: 4808.65 -> 1007.95 ms (4.77× Strict) | 5627.24 -> 1211.41 ms (4.65× Aura) | 0-diff (17/17)
+   │      LiveView NV12 fast path: 3.31×–3.52× TCG speedup (21.06 / 30.11 ms 2-SMP; 31.25 / 35.01 ms 1T @ 1024×682)
+   │      EVF routing fixed: (((hdf_level >> 4U) & 0x0FU) >= 3U) avoids truncating style=4 & skips empty XM6 call
    │
-   ├─► [2. 33³ .cube 3D LUT + Per-NP3 Recipe]  (FLMREC0/1.CFG, 832 B ExtCfgCtx.dma_buf, byte 7 hdf_style)
+   ├─► [2. 33³ .cube 3D LUT + Per-NP3 Recipe]  (cube_frame_neon.c + FLMREC0/1.CFG, 832 B ExtCfgCtx.dma_buf)
+   │      V6.5 zero-stall 64-bit GPR-SWAR: 45.7 MP cold 189.11 -> 67.03 ms (2.82×), warm 146.09 -> 55.21 ms (2.65×), 0-diff
    │      Switch seamlessly between Direct Negative (CS800T_DirNeg_V5.cube) and 2383 Print (CS800T_Night_V5_33.cube)
    │
-   └─► [3. Shadow-Weighted Negative Film Grain V2]  (z8_zf_grain.c + live_scale_neon.c)
-          Exposure-weighted Y-plane silver-halide envelope: peak visibility in shadows/midtones (~12% luma),
-          natural suppression on clipped specular highlights (matching physical 35mm negative prints)
+   └─► [3. Shadow-Weighted Negative Film Grain V2 + Split Y/UV D-Cache Coordinator]  (z8_zf_grain.c + z8_native_filmsim_photo.c)
+          V6.5 NEON vqtbl4q/vqtbx2q gather + 3-core SMP 512-row macro-bands: 489.68 -> 223.45 ms (2.19×) / 2.38× exact, 0-diff
+          Split Y/UV dirty tracking eliminates 47.25–94.5 MiB (-33% to -40%) redundant D-Cache cleans per 45.7 MP shot
+          All 4 RX banks > 4 KiB free (.filmsim 5,920 B, .ext_menu 4,080 B, .v71r7_lut_menu 4,024 B, .v71r7_lut_core 4,052 B)
+          __asm__ volatile ld1 (60/60 0-diff on clang-21 -Os & aarch64-gcc -O2); 0 FP ops; 0 Q-spills; 0 .data/.bss
 ```
 
-### 2. Full-System `z8-qemu` (QEMU 11.1.1) Real-Machine Live-View & 6-Gate Verification (`Build ID 0xbd3bc8c5`)
+### 2. Full-System `z8-qemu` (QEMU 11.1.1) Real-Machine Live-View & 6-Gate Verification (`Build ID 0x012bdc34`)
 
-![z8-qemu V6.2 Dual-Profile Live View 5-Session Compare](docs/images/fork-v62-z8-qemu-live-compare.jpg)
+![z8-qemu V6.5 Dual-Profile Live View 5-Session Compare](docs/images/fork-v62-z8-qemu-live-compare.jpg)
 
-| `z8-qemu` Live Session | `hdf_style / lvl` | Active Card LUT (`FENESTRA/LUTS/V5/`) | `lut_active` | V6.2 `grades / disp_sub` *(V6.1)* | `z8_unk` / `panics` | Notes |
+| `z8-qemu` Live Session | `hdf_style / lvl` | Active Card LUT (`FENESTRA/LUTS/V5/`) | `lut_active` | V6.5 `grades / disp_sub` *(V6.1)* | `z8_unk` / `panics` | Notes |
 | :--- | :---: | :--- | :---: | :---: | :---: | :--- |
 | **`veggie_v63_hal_off`** | `0 / 0` (OFF) | `CS800T_DirNeg_V5.cube` | `true` | `18 / 16` *(18 / 16)* | `0 / 0` | Baseline reference |
-| **`veggie_v63_hal_v6_strict`** | `3 / 2` (Strict) | `CS800T_DirNeg_V5.cube` | `true` | **`12 / 10`** *(4 / 3)* | `0 / 0` | **`3.0×` LiveView cadence** (`max_dR=+95`, `skirt=18.534%`) |
-| **`veggie_v63_hal_v6_aura`** | `4 / 2` (Aura) | `CS800T_DirNeg_V5.cube` | `true` | **`10 / 8`** *(3 / 3)* | `0 / 0` | **`3.33×` LiveView cadence** (`max_dR=+101`, `skirt=21.593%`) |
+| **`veggie_v63_hal_v6_strict`** | `3 / 2` (Strict) | `CS800T_DirNeg_V5.cube` | `true` | **`12 / 10`** *(4 / 3)* | `0 / 0` | **`3.0×` LiveView cadence** (`max_dR=+94`, `skirt=18.013%`) |
+| **`veggie_v63_hal_v6_aura`** | `4 / 2` (Aura) | `CS800T_DirNeg_V5.cube` | `true` | **`10 / 9`** *(3 / 3)* | `0 / 0` | **`3.33×` LiveView cadence** (`max_dR=+224`, `skirt=21.607%`) |
 | **`tainan_v63_hal_v6_strict`** | `3 / 2` (Strict) | `CS800T_DirNeg_V5.cube` | `true` | **`10 / 8`** *(4 / 3)* | `0 / 0` | Cobalt blue signs stay clean blue |
 | **`veggie_v63_2383_hal_v6_strict`** | `3 / 2` (Strict) | `CS800T_Night_V5_33.cube` (`LAD=1.09`) | `true` | **`12 / 11`** *(4 / 3)* | `0 / 0` | Synced `2383` shadow separation (`v3.2.4`+) |
 
-- **6 Real-Camera Safety & Emulation Gates (`0xbd3bc8c5` integrated `a545d5d3...`)**:
-  1. **Whole-Image 81.8 MB Full Attribution Audit (`audit_z8_full_attribution.py`)**: **PASS** (`unattributed=0`, `unauthorized_overlap=0`, `.filmsim` free = `4,608 B >= 4,096 B`, `sp-af` + 6 PCNNP models accounted).
-  2. **Host ASan+UBSan GCC Suites**: **4/4 PASS** (`test_np3_abi_v6_host`, `test_halation_v6_hdf_host` after `bayer_val * 8` UB fix, `test_ext_cfg_host`, `test_sq_r31_host` 9/9).
-  3. **ARM64 Unicorn Strict R-X Execution**: **ALL PASS** (`test_rom_ro_unicorn.py` `1024×682` Still+Live `style=3/4/5`, `1280×856` EVF NV12 `style=3/4`, `test_spaf_and_chain_unicorn.py` 3/3, `test_sq_r31_unicorn.py` 9/9, `test_nf_ptp_unicorn.py` 4/4).
+- **6 Real-Camera Safety & Emulation Gates (`0x012bdc34` integrated `27765b9e...`)**:
+  1. **Whole-Image 81.8 MB Full Attribution Audit (`audit_z8_full_attribution.py`)**: **PASS** (`unattributed=0`, `unauthorized_overlap=0`, `.filmsim` free = **`5,920 B >= 4,096 B`**, `sp-af` + 5 IPU PCNNP models accounted).
+  2. **Host ASan+UBSan GCC Suites**: **4/4 PASS** (`test_np3_abi_v6_host`, `test_halation_v6_hdf_host`, `test_ext_cfg_host`, `test_sq_r31_host` 9/9) + OPT-1..9 ASan/UBSan/TSan stress suites.
+  3. **ARM64 Unicorn Strict R-X & Alignment Execution**: **ALL PASS** (`test_rom_ro_unicorn.py` Still+Live `style=3/4/5`, `test_spaf_and_chain_unicorn.py` 3/3, `test_sq_r31_unicorn.py` 9/9, `test_nf_ptp_unicorn.py` 4/4, plus opcode-decoding `SCTLR_EL1.A=1` strict alignment & `exp_lut=NULL` `0-diff` suites `9/9`).
   4. **Firmware Safety Gate (`run_safety_gate.py`)**: **PASS** (`617/617` settings table, `hidden_bytes=0`, `z8_unknown=0`, `panics=0`).
   5. **Full-System `z8-qemu` Suite**: LiveView 5/5 PASS + Native S&Q E2E PASS (`15` config saves, `0` errors) + `sp-af` & `SAFE.FLAG` PASS + 14-bit Lossless NEF **`0-diff` (`45,705,600` Bayer samples, `max_abs_diff=0`, `raw_side_0diff=True`)**.
 
-### 3. Dual CS800T V6 Profiles (45.7 MP ARM64 SOOC) & Historical V4 → V5.2 Calibration
+### 3. Dual CS800T V6 Profiles (45.7 MP ARM64 SOOC) & Historical V4 → V6.5 Evolution
 
 ![45.7 MP ARM64 SOOC: CS800T Strict Photoreal vs Cinematic Aura vs V5.2](docs/images/fork-v62-halation-v6-45mp-compare.jpg)
 
@@ -66,15 +69,17 @@ Sensor / Raw NV16 / LiveView NV12 (1024×682 LCD & 1280×856 EVF)
 
 ![Shadow-Weighted NegGrain V2 Luma Envelope Proof](docs/images/fork-v52-shadow-weighted-grain-v2-proof.jpg)
 
-| Metric / Evolution | V5.2 (`0x4f732c06`) | **V6.1 (`0x491a4084`, Z8 Tested)** | **V6.2 LivePerf (`0xbd3bc8c5`)** |
+| Metric / Evolution | V6.1 (`0x491a4084`, Z8 Tested) | V6.2 LivePerf (`0xbd3bc8c5`) | **V6.5 StillPerf (`0x012bdc34`)** |
 | :--- | :---: | :---: | :--- |
-| **CS800T Halation Modes** | Single (`style=3`) | **Dual (`style=3` Strict & `style=4` Aura)** | **Dual (`style=3` & `style=4`), 45.7 MP `0-diff` vs V6.1** |
-| **DIR Contour Smoothness** | Binary veil clamp | **$C^\infty$ rational quadratic DIR (`0` hard edges)** | **$C^\infty$ rational quadratic DIR (`0` inversions)** |
-| **LiveView `1024×682` (QEMU TCG)** | `221 ms` | `105.8 / 123.2 ms` *(CLI `0.087 / 0.107 s`)* | **`31.25 / 35.01 ms` (`3.39× / 3.52×`, CLI `0.036 / 0.039 s`)** |
-| **LiveView `1280×856` EVF (TCG)** | — | `170.7 / 193.2 ms` *(CLI `0.129 / 0.160 s`)* | **`50.96 / 58.35 ms` (`3.35× / 3.31×`, CLI `0.052 / 0.057 s`)** |
-| **EVF Pre-LUT Aura Routing** | `style=3` only | `& 0x3U == 3U` truncated `style=4` | **Fixed (`0x0FU >= 3U` + skip redundant XM6)** |
+| **Combined 45.7 MP Still Compute (TCG)** | `5487.44 ms` | `5487.44 ms` | **`1298.43 ms` (`4.23×`, 17/17 `0-diff`)** |
+| **45.7 MP Halation Still (`8256×5504`)** | `4808.65 / 5627.24 ms` | `4808.65 / 5627.24 ms` | **`1007.95 / 1211.41 ms` (`4.77× / 4.65×`, 3-SMP `0-diff`)** |
+| **45.7 MP 3D `.cube` LUT (Cold / Warm)** | `189.11 / 146.09 ms` | `189.11 / 146.09 ms` | **`67.03 / 55.21 ms` (`2.82× / 2.65×`, SWAR `0-diff`)** |
+| **45.7 MP NegGrain V2 (`i3_s2` / `exact`)** | `489.68 / 382.20 ms` | `489.68 / 382.20 ms` | **`223.45 / 160.77 ms` (`2.19× / 2.38×`, 3-SMP `0-diff`)** |
+| **45.7 MP D-Cache Cleans (CS800T)** | `100%` (full Y+UV) | `100%` (full Y+UV) | **`-33% to -40%` (`47.25–94.5 MiB` saved/shot)** |
+| **LiveView `1024×682` / `1280×856` (TCG)** | `105.8 / 170.7 ms` | **`31.25 / 50.96 ms` (`3.39×`)** | **Unchanged `0-diff` (`21.06 / 30.11 ms` 2-SMP)** |
+| **`.filmsim` Bank Free Headroom** | `3,840 B` | `4,608 B` | **`5,920 B` (all 4 RX banks `> 4 KiB` free)** |
 
-### 4. Example Virtual Card Layout & Preset Pairing (Companion Studio `v3.3.0`)
+### 4. Example Virtual Card Layout & Preset Pairing (Companion Studio `v3.4.0`)
 
 Download clean-room `.NP3`, `33³ .cube` (with `< 2 MiB`, `33³` embedded `cube.c` guarantees), `verify_z8_card.py`, and empirical NPS `ZFG1` generator scripts from [`SweetSourFox/open-camera-color-studio`](https://github.com/SweetSourFox/open-camera-color-studio) (`CC BY-NC-SA 4.0 + EXCEPTIONS.md`), and see [Section A.5.2 & A.5.3](docs/features-and-usage.md#a52-physical-film-stock-pairing-guide-cube-lut--halation-stylelevel--film-grain) for the **complete LUT ↔ Halation ↔ Film Grain pairing matrix & HDR/HEIF compatibility**:
 
@@ -82,7 +87,7 @@ Download clean-room `.NP3`, `33³ .cube` (with `< 2 MiB`, `33³` embedded `cube.
 <SD or CFexpress Card Root>/
 ├── FENESTRA/
 │   ├── ZF_GRAIN.BIN                     # Built locally via clean-room gen_opensource_zfg1.py / build_stock_zfg1_grain.py
-│   ├── FLMSIM0.CFG                      # Film grain + hdf_style=3/4 (V6.2 Red Halation), hdf_level=1..3
+│   ├── FLMSIM0.CFG                      # Film grain + hdf_style=3/4 (V6.5 Red Halation), hdf_level=1..3
 │   ├── FLMREC0.CFG                      # 776 B per-NP3 recipe table (byte 7 stores per-slot hdf_style)
 │   ├── FXPHOTO0.CFG                     # Active still/live 3D LUT pointer -> LUTS\V5\CS800T_DirNeg_V5.cube
 │   └── LUTS/V5/

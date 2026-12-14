@@ -453,16 +453,18 @@ int z8_hdf_apply_styled(const z8_hdf_job *job, uint32_t style,
         uint32_t hal_prof = (style == Z8_HDF_STYLE_HALATION_AURA) ? 2U : 0U;
         for (uint32_t pi = 0U; pi < job->count; ++pi) {
             const z8_hdf_plane *pl = &job->planes[pi];
+            uint32_t still_smp = (pl->width >= 256U && pl->height >= 64U) ? 2U : 0U;
             int hrc = z8_halation_v6_apply_strided(
                 pl->y, pl->y_stride,
                 pl->c, pl->c_stride,
                 pl->width, pl->height,
                 (pl->format == Z8_HDF_YCBCR420) ? 1U : 0U,
-                hal_prof, job->level, 0U,
+                hal_prof, job->level, still_smp,
                 job->cancelled, job->cancel_context,
                 workspace);
             if (hrc == 2) return (pi > 0U) ? Z8_HDF_CANCELLED_DIRTY : Z8_HDF_CANCELLED;
             if (hrc == 3) return Z8_HDF_CANCELLED_DIRTY;
+            if (hrc == 4) return Z8_HDF_HUNG_SMP;
             if (hrc != 0) return Z8_HDF_E_ARGUMENT;
         }
         return Z8_HDF_OK;
@@ -997,6 +999,7 @@ int z8_hdf_live_nv12_1024_ex(uint8_t *y, uint32_t y_stride,
             level, 1U, cancelled, cancel_ctx, workspace);
         if (hrc == 2) return Z8_HDF_CANCELLED;
         if (hrc == 3) return Z8_HDF_CANCELLED_DIRTY;
+        if (hrc == 4) return Z8_HDF_HUNG_SMP;
         return (hrc == 0) ? Z8_HDF_OK : Z8_HDF_E_ARGUMENT;
     }
 
@@ -1407,6 +1410,7 @@ int z8_hdf_live_nv12_1280_ex(uint8_t *y, uint32_t y_stride,
             level, 1U, cancelled, cancel_ctx, workspace);
         if (hrc == 2) return Z8_HDF_CANCELLED;
         if (hrc == 3) return Z8_HDF_CANCELLED_DIRTY;
+        if (hrc == 4) return Z8_HDF_HUNG_SMP;
         return (hrc == 0) ? Z8_HDF_OK : Z8_HDF_E_ARGUMENT;
     }
 

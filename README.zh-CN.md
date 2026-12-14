@@ -1,61 +1,65 @@
 # Fenestra for Nikon Z8 (`C3.11`) — `feat/red-halation-per-np3` 分支版
 
-[English](README.md) | **简体中文** · [物理胶片配比与 HDR/HEIF 兼容说明](docs/features-and-usage.zh-CN.md#a52-物理胶片直出配方推荐cube-lut--红晕风格与档位--胶片颗粒) · [分支更新日志 (`v71.7-r31-halation-v6.2`)](CHANGELOG-FORK.md) · [Halation V6.2 固件内联实现](research/z8-live/build-tools/livediag/feat-onemov/v71r7-nofenestra/work/filmsim/src/hdf/z8_hdf_v6_halation.h) · [配套色彩工作台 (`open-camera-color-studio`, CC BY-NC-SA 4.0 + EXCEPTIONS.md)](https://github.com/SweetSourFox/open-camera-color-studio) · [详细使用教程 (中文)](docs/features-and-usage.zh-CN.md)
+[English](README.md) | **简体中文** · [物理胶片配比与 HDR/HEIF 兼容说明](docs/features-and-usage.zh-CN.md#a52-物理胶片直出配方推荐cube-lut--红晕风格与档位--胶片颗粒) · [分支更新日志 (`v71.7-r31-halation-v6.5`)](CHANGELOG-FORK.md) · [Halation V6.5 固件内联实现](research/z8-live/build-tools/livediag/feat-onemov/v71r7-nofenestra/work/filmsim/src/hdf/z8_hdf_v6_halation.h) · [配套色彩工作台 (`open-camera-color-studio`, CC BY-NC-SA 4.0 + EXCEPTIONS.md)](https://github.com/SweetSourFox/open-camera-color-studio) · [详细使用教程 (中文)](docs/features-and-usage.zh-CN.md)
 
 [![Fork License](https://img.shields.io/badge/License-CC_BY--NC--SA_4.0_%2B_EXCEPTIONS.md-blue.svg)](LICENSE)
-[![Fork Release](https://img.shields.io/badge/Fork_Release-v71.7--r31--halation--v6.2-orange.svg)](CHANGELOG-FORK.md)
+[![Fork Release](https://img.shields.io/badge/Fork_Release-v71.7--r31--halation--v6.5-orange.svg)](CHANGELOG-FORK.md)
 [![QEMU Verified](https://img.shields.io/badge/QEMU_11.1.1-6项关卡全通过-brightgreen.svg)](CHANGELOG-FORK.md)
-[![Physical Camera](https://img.shields.io/badge/实体_Z8_真机-V6.1_0x491a4084_已实测_%7C_V6.2_待重刷-yellow.svg)](CHANGELOG-FORK.md)
+[![Physical Camera](https://img.shields.io/badge/实体_Z8_真机-V6.1_0x491a4084_已实测_%7C_V6.5_待重刷-yellow.svg)](CHANGELOG-FORK.md)
 
 > [!WARNING]
-> **分支验证状态与声明（`V6.2 LivePerf: physical_camera_verified = false`）**
-> - 本分支（**`SweetSourFox/fenestra-z8` → `feat/red-halation-per-np3`**）基于上游 [`YCX81/fenestra-z8`](https://github.com/YCX81/fenestra-z8)（`z8-c311` 提交 [`ee81d18`](https://github.com/YCX81/fenestra-z8/commit/ee81d1801940205261907556d4a2089361e65a97)），现已在 `v71r7-nofenestra`（`Build ID 0xbd3bc8c5` 完整版 / `0xb1f947f3` 轻量版，`Stage 0 EXACT MATCH`，`.filmsim` 剩余 `4,608 B`，0 `.data`/`.bss`，0 Q-spill，0 FP 运算）中完整编入 **单槽 NP3 绑定 `hdf_style` 持久化**（`1026427`）、**双模式 Pre-LUT 物理光学红晕 V6.1/V6.2（`style=3` CS800T 写实直出 & `style=4` CS800T 电影氛围远尾，`z8_hdf_v6_halation.h` + NEON/双核 SMP）**、**EVF Pre-LUT Aura `0x0FU` 掩码与 XM6 跳过修复（`layer0_provider.c`）** 以及 **暗部加权负片银盐颗粒 V2（`z8_zf_grain.c` / `live_scale_neon.c`）**。
-> - **实体 Z8 真机验证说明**：前版 V6.1 整合构建（`Build ID 0x491a4084`）已由用户在物理尼康 Z8 上实测刷机并确认正常运行；最新 **V6.2 LivePerf（`0xbd3bc8c5`）** 实时性能优化与 EVF 路由修复已通过全部 6 项真机安全性及全系统仿真关卡，当前标记为 `physical_camera_verified = false`，待重刷物理机身验证。
+> **分支验证状态与声明（`V6.5 StillPerf: physical_camera_verified = false`）**
+> - 本分支（**`SweetSourFox/fenestra-z8` → `feat/red-halation-per-np3`**）基于上游 [`YCX81/fenestra-z8`](https://github.com/YCX81/fenestra-z8)（`z8-c311` 提交 [`ee81d18`](https://github.com/YCX81/fenestra-z8/commit/ee81d1801940205261907556d4a2089361e65a97)），现已在 `v71r7-nofenestra`（`Build ID 0x012bdc34` 完整版 / `0x43970c27` 轻量版，`Stage 0 EXACT MATCH`，`.filmsim` 剩余 **`5,920 B`**，全部 4 个主 RX 段余量均 `> 4 KiB`，0 `.data`/`.bss`，0 Q-spill，0 FP 运算）中完整编入 **单槽 NP3 绑定 `hdf_style` 持久化**（`1026427`）、**双模式 Pre-LUT 物理光学红晕 V6.5 静图极速 + V6.2 预览极速（`style=3` 写实直出 & `style=4` 电影远尾，`4.77×` 0-diff 45.7 MP 静图 + `3.5×` 实时预览）**、**无停顿 64 位 SWAR 3D LUT（`2.82×` 0-diff）**、**3 核 SMP 负片颗粒 V2（`2.19×–2.38×` 0-diff）**、**分离 Y/UV 脏位 D-Cache 协同（减少 `33%–40%` 缓存清理）** 以及 **EVF Pre-LUT Aura `0x0FU` 掩码与 XM6 跳过修复（`layer0_provider.c`）**。
+> - **实体 Z8 真机验证说明**：前版 V6.1 整合构建（`Build ID 0x491a4084`）已由用户在物理尼康 Z8 上实测刷机并确认正常运行；最新 **V6.5 StillPerf（`0x012bdc34`）** 在保持 45.7 MP 静图 17/17 缓冲逐比特 `0-diff` 的前提下实现 **综合 `4.23×` 静态成片算力加速**，已通过全部 6 项真机安全性及全系统仿真关卡，当前标记为 `physical_camera_verified = false`，待重刷物理机身验证。
 > - 完整遵循上游 **`CC BY-NC-SA 4.0 + EXCEPTIONS.md`**（明确允许商业摄影拍摄）与 **`GPL-3.0-only`**（`layer0_provider.c`）协议。下方夜景实拍检验图衍生自 Wikimedia Commons **CC BY 4.0** 开放获取原图（摄影师：`4300streetcar`，*Veggie Galaxy* `8256×5504` 与 *Tainan Street Traffic* `8234×5490`）。
 
 ---
 
-## SweetSourFox 分支新增特性：Halation V6.2 实时取景极速版（`3.3×–3.5×`）、EVF 路由修复与双版 CS800T
+## SweetSourFox 分支新增特性：V6.5 静图极速版（综合 `4.23×` 零差异）+ V6.2 预览极速版（`3.5×`）
 
 ### 1. 机内执行顺序与固件直编架构
 
 ```text
-传感器 / 原始 NV16 / 实时取景 NV12（1024×682 LCD & 1280×856 EVF）
+传感器 / 原始 NV16（45.7 MP 静图） / 实时取景 NV12（1024×682 LCD & 1280×856 EVF）
    │
-   ├─► [1. Pre-LUT 物理光学红晕 V6.1 + V6.2 LivePerf]  (z8_hdf_v6_halation.h + layer0_provider.c)
+   ├─► [1. Pre-LUT 物理光学红晕 V6.5 静图极速 + V6.2 预览极速]  (z8_hdf_v6_halation.h + layer0_provider.c)
    │      style=3：CS800T 写实直出（"红晕·写实"）  |  style=4：CS800T 电影氛围远尾（"红晕·电影"）
-   │      编译放置于 .ext_menu (0x2fec0 <= 0x32000) + .filmsim (0x26e00, 留余 4,608 B) + .v71r7_lut_core.halv6* (0x00ff7c)
-   │      layer0_provider.c 修复：(((hdf_level >> 4U) & 0x0FU) >= 3U) 不再截断 style=4，并跳过闭源 XM6 空跑
-   │      V6.2 实时取景极速路径：TCG 加速 3.31×–3.52×（1024×682 仅 31.25 / 35.01 ms；1280×856 仅 50.96 / 58.35 ms）
-   │      45.7 MP 静图 NV16 保持逐比特 0 差异；ARM64 == Host 一致；0 浮点运算；0 Q-spill；bayer_val * 8 零 UB
+   │      静图 NV16（与 V6.1 逐比特 0-diff）：3 核 JPEG SMP + NEON S1 暗块快跳 + 8 像素 hlerp + 叶函数暗部合成 + 22.4 KiB Hz6ExpLut
+   │        45.7 MP TCG：4808.65 -> 1007.95 ms (4.77× 写实) | 5627.24 -> 1211.41 ms (4.65× 电影) | 17/17 0-diff
+   │      实时取景 NV12 极速路径：TCG 加速 3.31×–3.52×（2 核 SMP 21.06 / 30.11 ms；单核 1024×682 仅 31.25 / 35.01 ms）
+   │      EVF 路由修复：(((hdf_level >> 4U) & 0x0FU) >= 3U) 不再截断 style=4，并跳过闭源 XM6 空跑
    │
-   ├─► [2. 33³ .cube 3D LUT + 单槽 NP3 配方]  (FLMREC0/1.CFG，832 B ExtCfgCtx.dma_buf，第 7 字节存 hdf_style)
+   ├─► [2. 33³ .cube 3D LUT + 单槽 NP3 配方]  (cube_frame_neon.c + FLMREC0/1.CFG，832 B ExtCfgCtx.dma_buf)
+   │      V6.5 零停顿 64 位 GPR-SWAR 插值：45.7 MP 冷态 189.11 -> 67.03 ms (2.82×)，热态 146.09 -> 55.21 ms (2.65×)，0-diff
    │      支持直出负片母带（CS800T_DirNeg_V5.cube）与 Kodak 2383 印片（CS800T_Night_V5_33.cube）无缝切换
    │
-   └─► [3. 暗部加权负片颗粒 V2]  (z8_zf_grain.c + live_scale_neon.c)
-          纯亮度 Y 通道曝光包络加权：暗部至中灰（~12% 亮度）颗粒扎实立体，高光过曝区自然收敛，贴合物理负片直扫特性
+   └─► [3. 暗部加权负片颗粒 V2 + 分离 Y/UV D-Cache 协同]  (z8_zf_grain.c + z8_native_filmsim_photo.c)
+          V6.5 NEON vqtbl4q/vqtbx2q 查表 + 3 核 SMP 512 行宏条带：489.68 -> 223.45 ms (2.19×) / 2.38× 精确模式，0-diff
+          分离 Y/UV 脏位追踪，每张 45.7 MP CS800T 成片省去 47.25–94.5 MiB (-33% ~ -40%) 冗余 D-Cache Clean
+          四大主 RX 代码段余量均 > 4 KiB（.filmsim 5,920 B, .ext_menu 4,080 B, .v71r7_lut_menu 4,024 B, .v71r7_lut_core 4,052 B）
+          __asm__ volatile ld1（clang-21 -Os 与 aarch64-gcc -O2 双编译器 60/60 0-diff）；0 浮点运算；0 Q-spill；0 .data/.bss
 ```
 
-### 2. 全系统 `z8-qemu`（QEMU 11.1.1）五会话实时取景与 6 项真机安全关卡通过汇总（`Build ID 0xbd3bc8c5`）
+### 2. 全系统 `z8-qemu`（QEMU 11.1.1）五会话实时取景与 6 项真机安全关卡通过汇总（`Build ID 0x012bdc34`）
 
-![z8-qemu V6.2 双模式实时取景五会话对照图](docs/images/fork-v62-z8-qemu-live-compare.jpg)
+![z8-qemu V6.5 双模式实时取景五会话对照图](docs/images/fork-v62-z8-qemu-live-compare.jpg)
 
-| `z8-qemu` 仿真会话 | `hdf_style / lvl` | 虚拟卡挂载 LUT（`FENESTRA/LUTS/V5/`） | `lut_active` | V6.2 `grades / disp_sub` *(V6.1)* | `z8_unk` / `panics` | 说明 |
+| `z8-qemu` 仿真会话 | `hdf_style / lvl` | 虚拟卡挂载 LUT（`FENESTRA/LUTS/V5/`） | `lut_active` | V6.5 `grades / disp_sub` *(V6.1)* | `z8_unk` / `panics` | 说明 |
 | :--- | :---: | :--- | :---: | :---: | :---: | :--- |
 | **`veggie_v63_hal_off`** | `0 / 0`（关闭） | `CS800T_DirNeg_V5.cube` | `true` | `18 / 16` *(18 / 16)* | `0 / 0` | 关闭光晕基线 |
-| **`veggie_v63_hal_v6_strict`** | `3 / 2`（写实） | `CS800T_DirNeg_V5.cube` | `true` | **`12 / 10`** *(4 / 3)* | `0 / 0` | **吞吐 `3.0×`**（`max_dR=+95`, `skirt=18.534%`） |
-| **`veggie_v63_hal_v6_aura`** | `4 / 2`（电影） | `CS800T_DirNeg_V5.cube` | `true` | **`10 / 8`** *(3 / 3)* | `0 / 0` | **吞吐 `3.33×`**（`max_dR=+101`, `skirt=21.593%`） |
+| **`veggie_v63_hal_v6_strict`** | `3 / 2`（写实） | `CS800T_DirNeg_V5.cube` | `true` | **`12 / 10`** *(4 / 3)* | `0 / 0` | **吞吐 `3.0×`**（`max_dR=+94`, `skirt=18.013%`） |
+| **`veggie_v63_hal_v6_aura`** | `4 / 2`（电影） | `CS800T_DirNeg_V5.cube` | `true` | **`10 / 9`** *(3 / 3)* | `0 / 0` | **吞吐 `3.33×`**（`max_dR=+224`, `skirt=21.607%`） |
 | **`tainan_v63_hal_v6_strict`** | `3 / 2`（写实） | `CS800T_DirNeg_V5.cube` | `true` | **`10 / 8`** *(4 / 3)* | `0 / 0` | 钴蓝霓虹牌保持纯净冷蓝 |
 | **`veggie_v63_2383_hal_v6_strict`** | `3 / 2`（写实） | `CS800T_Night_V5_33.cube` (`LAD=1.09`) | `true` | **`12 / 11`** *(4 / 3)* | `0 / 0` | 同步修复 `2383` 暗部阴影层次 |
 
-- **V6.2 (`a545d5d3...`, `Build ID 0xbd3bc8c5`) 全部 6 项真机级验证关卡实测结果**：
-  1. **81.8 MB 全镜字节归因审计（`audit_z8_full_attribution.py`）**：**PASS**（未归因字节 = `0`，越权重叠 = `0`，`.filmsim` 余量 `4,608 B >= 4,096 B`）。
-  2. **Host ASan + UBSan 4 组 C 套件**：**4/4 PASS**（`test_np3_abi_v6_host`、`test_halation_v6_hdf_host` 修复 `bayer_val * 8` 零 UBSan、`test_ext_cfg_host`、`test_sq_r31_host` 9/9）。
-  3. **ARM64 Unicorn 严格 `R-X` 权限执行**：**全部 PASS**（`1024×682` 静图/预览 + `1280×856` EVF NV12 `style=3/4`、`sp-af` 3/3、Native S&Q 9/9、只读 PTP 4/4）。
+- **V6.5 (`27765b9e...`, `Build ID 0x012bdc34`) 全部 6 项真机级验证关卡实测结果**：
+  1. **81.8 MB 全镜字节归因审计（`audit_z8_full_attribution.py`）**：**PASS**（未归因字节 = `0`，越权重叠 = `0`，`.filmsim` 余量 **`5,920 B >= 4,096 B`**，含重定位 `sp-af` + 5 项 PCNNP 对焦模型）。
+  2. **Host ASan + UBSan 4 组 C 套件 + 对抗压测**：**全部 PASS**（`test_np3_abi_v6_host`、`test_halation_v6_hdf_host`、`test_ext_cfg_host`、`test_sq_r31_host` 9/9 及 OPT-1..9 ASan/UBSan/TSan 套件）。
+  3. **ARM64 Unicorn 严格 `R-X` 与指令对齐执行**：**全部 PASS**（`1024×682` 静图/预览 `style=3/4/5`、`sp-af` 3/3、Native S&Q 9/9、只读 PTP 4/4，以及真操作码解码 `SCTLR_EL1.A=1` 严格对齐与 `exp_lut=NULL` 回退 `9/9`）。
   4. **真机硬件安全门（`run_safety_gate.py`）**：**PASS**（`617/617` 设置表、`hidden_bytes=0`、`z8_unknown=0`、`panics=0`）。
   5. **全系统 `z8-qemu` 整机验证**：5 会话实时取景 PASS + Native S&Q E2E PASS（`15` 次配置保存 `0` 错）+ `sp-af`/`SAFE.FLAG` PASS + 14-bit 无损 NEF 逐像素 **`0-diff`（45,705,600 Bayer 采样点 `max_abs_diff=0`，`raw_side_0diff=True`）**。
 
-### 3. 双版 CS800T V6（45.7 MP ARM64 SOOC）与历史 V4 → V5.2 实拍标定
+### 3. 双版 CS800T V6（45.7 MP ARM64 SOOC）与历史 V4 → V6.5 演进
 
 ![45.7 MP ARM64 SOOC：CS800T 写实直出 vs 电影氛围远尾 vs V5.2](docs/images/fork-v62-halation-v6-45mp-compare.jpg)
 
@@ -65,17 +69,17 @@
 
 ![暗部加权负片颗粒 V2 亮度包络对照](docs/images/fork-v52-shadow-weighted-grain-v2-proof.jpg)
 
-| 演进维度 | V5.2 (`0x4f732c06`) | **V6.1 (`0x491a4084`, 实体 Z8 已测)** | **V6.2 LivePerf (`0xbd3bc8c5`)** |
+| 演进维度 | V6.1 (`0x491a4084`, 实体 Z8 已测) | V6.2 LivePerf (`0xbd3bc8c5`) | **V6.5 StillPerf (`0x012bdc34`)** |
 | :--- | :---: | :---: | :--- |
-| **CS800T 红晕模式** | 单版本（`style=3`） | **双版本（`style=3` 写实 & `style=4` 电影）** | **双版本，45.7 MP 静图与 V6.1 逐比特 `0-diff`** |
-| **DIR 抑制连续性** | 二值边缘阈值 | **$C^\infty$ 有理二次零斜率 DIR（零硬边）** | **$C^\infty$ 有理二次零斜率 DIR（零反转）** |
-| **`1024×682` 实时预览 (TCG)** | `221 ms` | `105.8 / 123.2 ms` *(CLI `0.087 / 0.107 s`)* | **`31.25 / 35.01 ms`（`3.39× / 3.52×`，CLI `0.036 / 0.039 s`）** |
-| **`1280×856` EVF 预览 (TCG)** | — | `170.7 / 193.2 ms` *(CLI `0.129 / 0.160 s`)* | **`50.96 / 58.35 ms`（`3.35× / 3.31×`，CLI `0.052 / 0.057 s`）** |
-| **EVF Pre-LUT Aura 路由** | 仅 `style=3` | `& 0x3U == 3U` 误截断 `style=4` | **已修复（`0x0FU >= 3U` 并跳过无效 XM6 调用）** |
-| **银盐颗粒亮度加权包络** | 全亮区均匀颗粒 | 全亮区均匀颗粒 | **NegGrain V2：暗部/中灰显影扎实、过曝高光自然收口** |
-| **8-bit 色彩平滑度（无断层）** | 标准 33³ | 标准 33³ | **562 项高精度 LUT + 单调量化（`max_step=1.0 ADU`, `B-P=0`）** |
+| **45.7 MP 静图综合算力 (TCG)** | `5487.44 ms` | `5487.44 ms` | **`1298.43 ms`（`4.23×`，17/17 `0-diff`）** |
+| **45.7 MP 静图红晕 (`8256×5504`)** | `4808.65 / 5627.24 ms` | `4808.65 / 5627.24 ms` | **`1007.95 / 1211.41 ms`（`4.77× / 4.65×`，3 核 SMP `0-diff`）** |
+| **45.7 MP 3D `.cube` LUT（冷 / 热）** | `189.11 / 146.09 ms` | `189.11 / 146.09 ms` | **`67.03 / 55.21 ms`（`2.82× / 2.65×`，SWAR `0-diff`）** |
+| **45.7 MP 负片颗粒 V2（`i3_s2` / `exact`）** | `489.68 / 382.20 ms` | `489.68 / 382.20 ms` | **`223.45 / 160.77 ms`（`2.19× / 2.38×`，3 核 SMP `0-diff`）** |
+| **45.7 MP D-Cache Clean 流量** | `100%`（整帧 Y+UV） | `100%`（整帧 Y+UV） | **`-33% ~ -40%`（单张立省 `47.25–94.5 MiB`）** |
+| **实时预览 `1024×682` / `1280×856`** | `105.8 / 170.7 ms` | **`31.25 / 50.96 ms`（`3.39×`）** | **零回归 `0-diff`（2 核 SMP `21.06 / 30.11 ms`）** |
+| **`.filmsim` 主段剩余空间** | `3,840 B` | `4,608 B` | **`5,920 B`（全部 4 大 RX 段余量均 `> 4 KiB`）** |
 
-### 4. 存储卡目录示例与配套色彩工作台（`CC BY-NC-SA 4.0 + EXCEPTIONS.md`）
+### 4. 存储卡目录示例与配套色彩工作台（`v3.4.0`, `CC BY-NC-SA 4.0 + EXCEPTIONS.md`）
 
 所有净室开源预设（满足嵌入式 `cube.c` `<= 33³`, `<= 2 MiB` 约束的 `.cube`、`0310 .NP3`、验卡脚本 `verify_z8_card.py` 及实测 NPS `ZFG1` 颗粒构建脚本）维护于同协议配套仓库 [`SweetSourFox/open-camera-color-studio`](https://github.com/SweetSourFox/open-camera-color-studio)（`CC BY-NC-SA 4.0 + EXCEPTIONS.md`）；完整 **LUT ↔ 红晕 ↔ 颗粒物理配方推荐与 HDR/HEIF 支持说明** 见 [第 A.5.2 / A.5.3 节](docs/features-and-usage.zh-CN.md#a52-物理胶片直出配方推荐cube-lut--红晕风格与档位--胶片颗粒)：
 
@@ -83,7 +87,7 @@
 <SD 或 CFexpress 存储卡根目录>/
 ├── FENESTRA/
 │   ├── ZF_GRAIN.BIN                     # 使用净室脚本 gen_opensource_zfg1.py / build_stock_zfg1_grain.py 本地生成
-│   ├── FLMSIM0.CFG                      # 颗粒强度/尺寸 + hdf_style=3/4 (V6.2 红晕), hdf_level=1..3
+│   ├── FLMSIM0.CFG                      # 颗粒强度/尺寸 + hdf_style=3/4 (V6.5 红晕), hdf_level=1..3
 │   ├── FLMREC0.CFG                      # 776 B 单槽 NP3 配方表（第 7 字节保存单槽 hdf_style）
 │   ├── FXPHOTO0.CFG                     # 当前 LUT 指向 -> LUTS\V5\CS800T_DirNeg_V5.cube
 │   └── LUTS/V5/

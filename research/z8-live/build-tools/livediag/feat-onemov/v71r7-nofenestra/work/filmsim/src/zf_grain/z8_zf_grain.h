@@ -80,6 +80,7 @@ enum z8_zf_grain_result {
     Z8_ZF_GRAIN_DISABLED        =   1, /* Full bypass: 0 bytes of planes/workspace touched */
     Z8_ZF_GRAIN_CANCELLED       =   2, /* Cancelled before any pixel write */
     Z8_ZF_GRAIN_CANCELLED_DIRTY =   3, /* Cancelled mid-frame; partial writes occurred */
+    Z8_ZF_GRAIN_HUNG_SMP        =   4, /* SMP helper quarantined; caller must quarantine workspace/planes */
     Z8_ZF_GRAIN_E_ARGUMENT      =  -1,
     Z8_ZF_GRAIN_E_FORMAT        =  -2,
     Z8_ZF_GRAIN_E_CAPACITY      =  -3,

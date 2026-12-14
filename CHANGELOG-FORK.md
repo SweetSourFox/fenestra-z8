@@ -2,9 +2,33 @@
 
 Native fork of [`YCX81/fenestra-z8`](https://github.com/YCX81/fenestra-z8) (`z8-c311` at [`ee81d18`](https://github.com/YCX81/fenestra-z8/commit/ee81d1801940205261907556d4a2089361e65a97)), adding Pre-LUT optical Red Halation, per-NP3 `hdf_style` slot persistence, EVF routing fixes, and full QEMU 11.1.1 + 45.7 MP ARM64 NEON verification.
 
-> **Honesty & Verification Disclaimer**: Prior V6.1 integrated firmware (`Build ID 0x491a4084`) was flashed and confirmed working on physical Nikon Z8 hardware. The latest **V6.2 LivePerf build (`Build ID 0xbd3bc8c5` integrated / `0xb1f947f3` light)** is **verified across all 6 automated gates (host ASan+UBSan, Unicorn R-X, `run_safety_gate.py`, full-system `z8-qemu` LiveView + S&Q E2E + `sp-af` + 14-bit NEF `0-diff`)** (`physical_camera_verified = false`, pending user re-flash).
+> **Honesty & Verification Disclaimer**: Prior V6.1 integrated firmware (`Build ID 0x491a4084`) was flashed and confirmed working on physical Nikon Z8 hardware. The latest **V6.5 StillPerf build (`Build ID 0x012bdc34` integrated / `0x43970c27` light)** is **verified across all 6 automated gates (host ASan+UBSan, Unicorn R-X + strict ARMv8-A alignment, `run_safety_gate.py`, full-system `z8-qemu` LiveView + S&Q E2E + `sp-af`/`SAFE.FLAG` + 14-bit NEF `0-diff`)** (`physical_camera_verified = false`, pending user re-flash).
 
 ---
+
+## [`v71.7-r31-halation-v6.5`] - 2026-12-14
+
+### Added, Accelerated & Verified (`Build ID 0x012bdc34` integrated / `0x43970c27` light)
+- **Combined `4.23×` Zero-Diff 45.7 MP Still Pipeline Acceleration (`5487.44 → 1298.43 ms` TCG, 17/17 Reference Buffers Bit-Exact `0-Diff` vs V6.1/V6.2)**:
+  - **Halation V6 Still NV16 (`work/filmsim/src/hdf/z8_hdf_v6_halation.h`, `z8_hdf_v6_halation_kernels.h`, `z8_hdf.c`)**:
+    - Added 3-core JPEG SMP dispatch (`use_smp=2U`, `FX_Z8_LUT_HELPER_JPEG`, atomic `units_done` partial-suspend guard + hung-helper quarantine), inline Stage 1 NEON dark-chunk skip + active bitmask (`hz6_s1_accum_row_v6`), vectorized 8-px `hz6_hlerp_tile_v6`, 100%-leaf `hz6_comp_dark_nodir_run_neon`, exact `int16x8_t` NV16 writeback, and compact **`22.4 KiB` (`22,960 B`) `Hz6ExpLut`** (exact monotone exp→sRGB + zero-`udiv` `cw0`/`fb`/`fg` DIR tables + 1-byte `dh_unch` skip) with `preserve_all` `exp_lut == NULL` scalar fallback.
+    - **Cross-Compiler AArch64 Soundness Fix**: Upgraded all `hz6_ld1_*` and `zf_ld1_*` inline-asm wrappers to `__asm__ volatile` (preventing AArch64 GCC `-O2` RTL LICM hoisting across stack buffers — verified 60/60 `0-diff` on both `clang-21 -Os` and `aarch64-gcc -O2`).
+    - **`qemu-aarch64` 45.7 MP Still TCG (`0-diff`)**: *Veggie Galaxy* `8256×5504` Strict **`4808.65 → 1007.95 ms` (`4.77×`, 1T `2702.29 ms`)**; Aura **`5627.24 → 1211.41 ms` (`4.65×`, 1T `3215.01 ms`)**; 3-plane Main+Prev+Thumb **`4890.55 → 1048.52 ms` (`4.66×`)**; *Tainan* `8232×5490` (stride `8236`) **`4554.12 → 1039.42 ms` (`4.38×`)**; LiveView `1024/1280` unchanged (`21.06 / 30.11 ms` 2-core SMP).
+  - **3D `.cube` LUT Still NV16 (`work/lut_core/cube_frame_neon.c`)**:
+    - Zero-stall 64-bit GPR-SWAR interpolation cuts 45.7 MP LUT execution cold **`189.11 → 67.03 ms` (`2.82×`)** and warm **`146.09 → 55.21 ms` (`2.65×`)** (`0-diff`).
+  - **NegGrain V2 Still (`work/filmsim/src/zf_grain/z8_zf_grain.c`, `z8_zf_grain.h`, `z8_zf_grain_kernels.c`, `z8_filmsim_stage_grain.c`)**:
+    - `vqtbl4q_u8`/`vqtbx2q_u8` NEON gather + 3-core SMP 512-row macro-bands + relocating 7 still-only scalar grain helpers into `.v71r7_lut_menu.zf_still` (restoring `.filmsim` headroom to **`5,920 B`**): `sharp_i3_s2` **`489.68 → 223.45 ms` (`2.19×`)**, `sharp_i6_s3` **`800.47 → 379.50 ms` (`2.11×`)**, `exact_i3_s2` **`382.20 → 160.77 ms` (`2.38×`)** (`0-diff`).
+  - **Photo Pipeline Coordinator & Plane Copy (`work/filmsim/src/photo/z8_native_filmsim_photo.c`)**:
+    - Split Y/UV dirty tracking eliminates **`47.25–94.5 MiB` (`-33% to -40%`)** redundant D-Cache cleans per 45.7 MP CS800T shot; `ld1`+`stp q0,q1` plane copy `14.64 → 12.76–13.53 ms`.
+- **Clean Section Budgets & Zero-Hazard ELF Audit (Core `0x796aa9fe` → Integrated `0x012bdc34` / Light `0x43970c27`)**:
+  - All 4 major RX banks maintain **`> 4 KiB`** headroom simultaneously: `.filmsim` `157,920/163,840 B` (**`5,920 B` free**), `.ext_menu` `200,720/204,800 B` (**`4,080 B` free**), `.v71r7_lut_menu` `57,416/61,440 B` (**`4,024 B` free**), `.v71r7_lut_core` `65,580/69,632 B` (**`4,052 B` free**); `0` stack Q-spills, `0` FP ops, `0` stray SIMD, `0` `.data`/`.bss`.
+- **All 6 Real-Camera Safety & Emulation Gates PASSED (`main SHA-256 27765b9e...`, `Build ID 0x012bdc34`)**:
+  - Gate 1 (`audit_z8_full_attribution.py` with `spaf` + 5 IPU PCNNP model manifests): `AUDIT_VERDICT: PASS` (`0` unattributed bytes, `0` overlaps, `.filmsim` free `5,920 B >= 4,096 B`).
+  - Gate 2 (Host GCC ASan+UBSan): 4/4 suites PASS (`test_np3_abi_v6_host`, `test_halation_v6_hdf_host`, `test_ext_cfg_host`, `test_sq_r31_host` 9/9) + OPT-1..9 ASan/UBSan/TSan adversarial stress suites.
+  - Gate 3 (ARM64 Unicorn R-X + Strict Alignment): `test_rom_ro_unicorn.py` (Still & Live `style=3/4/5`) + `test_spaf_and_chain_unicorn.py` 3/3 + `test_sq_r31_unicorn.py` 9/9 + `test_nf_ptp_unicorn.py` 4/4 + real opcode-decoding `SCTLR_EL1.A=1` strict alignment & `exp_lut=NULL` 0-diff suites (`9/9` PASS).
+  - Gate 4 (`run_safety_gate.py`): `617/617` settings table, `hidden_bytes=0`, `z8_unknown=0`, `panics=0`.
+  - Gate 5 (`z8-qemu` full-system): 5/5 LiveView sessions (`layer0_grades 10–12`, `z8_unk=0`, `panics=0`), Native S&Q E2E (`15` config saves `0` errors), `sp-af` + `SAFE.FLAG` (`safe_bypass=1`, `c64_limit=9`, `csm_a_count=96`), and 14-bit Lossless NEF **`0-diff` (`45,705,600` Bayer samples, `max_abs_diff=0`, `raw_side_0diff=True`)**.
+- **Updated Bilingual Docs & Companion Release**: Synced with [`SweetSourFox/open-camera-color-studio` `v3.4.0`](https://github.com/SweetSourFox/open-camera-color-studio/releases/tag/v3.4.0) (`CC BY-NC-SA 4.0 + EXCEPTIONS.md`).
 
 ## [`v71.7-r31-halation-v6.2`] - 2026-12-13
 

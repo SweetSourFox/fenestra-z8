@@ -862,9 +862,10 @@ void z8_nfsp_worker(struct z8_native_filmsim_photo *p)
     /* V71.5 Grain-Only Y-only allocation: Nikon Zf grain modifies Y strictly without
      * touching UV, so when BOTH LUT and HDF are OFF we keep descriptor+32 at native
      * source.uv_address (0-touch, 100% safe for RAW+JPG Job 2) and cut Class 0x24 RAM in half! */
+    /* Allocate 512 KiB for HDF (or 256 KiB for Grain-only so 3-core SMP Grain activates). */
     int need_uv = want_lut || want_hdf;
     uint32_t ws_bytes = want_hdf ? Z8_FILMSIM_WORKSPACE_BYTES :
-                        (want_grain ? Z8_FILMSIM_GRAIN_WS_MIN : 0u);
+                        (want_grain ? UINT32_C(262144) : 0u);
     uint32_t lut_cache_bytes = want_lut ? UINT32_C(0x400000) : 0u; /* Private 4 MiB cache slice */
     uint64_t total = (uint64_t)ws_bytes + (uint64_t)lut_cache_bytes + 4096u;
     for (uint32_t j = 0u; j < p->count; ++j) {
@@ -974,12 +975,14 @@ void z8_nfsp_worker(struct z8_native_filmsim_photo *p)
     uint8_t plane_lut_done[Z8_PHOTO_SOURCE_COUNT];
     uint8_t plane_hdf_done[Z8_PHOTO_SOURCE_COUNT];
     uint8_t plane_grain_done[Z8_PHOTO_SOURCE_COUNT];
-    uint8_t plane_cpu_dirty[Z8_PHOTO_SOURCE_COUNT];
+    uint8_t plane_y_cpu_dirty[Z8_PHOTO_SOURCE_COUNT];
+    uint8_t plane_uv_cpu_dirty[Z8_PHOTO_SOURCE_COUNT];
     memset(plane_copied, 0, sizeof(plane_copied));
     memset(plane_lut_done, 0, sizeof(plane_lut_done));
     memset(plane_hdf_done, 0, sizeof(plane_hdf_done));
     memset(plane_grain_done, 0, sizeof(plane_grain_done));
-    memset(plane_cpu_dirty, 0, sizeof(plane_cpu_dirty));
+    memset(plane_y_cpu_dirty, 0, sizeof(plane_y_cpu_dirty));
+    memset(plane_uv_cpu_dirty, 0, sizeof(plane_uv_cpu_dirty));
 
     uint64_t xm6_total_us = 0u;
     int any_xm6_ok = 0;
@@ -1055,10 +1058,12 @@ void z8_nfsp_worker(struct z8_native_filmsim_photo *p)
                             goto abort_shot;
                         }
                         plane_copied[j] = 1u;
-                        plane_cpu_dirty[j] = 1u;
+                        plane_y_cpu_dirty[j] = 1u;
+                        plane_uv_cpu_dirty[j] = 1u;
                         if (p->ops.clean(p->ops.context, d->y, d->y_bytes) &&
                             p->ops.clean(p->ops.context, d->uv, d->uv_bytes)) {
-                            plane_cpu_dirty[j] = 0u;
+                            plane_y_cpu_dirty[j] = 0u;
+                            plane_uv_cpu_dirty[j] = 0u;
                             hrc = can_fuse
                                       ? xops->still_hdf_fused(xm6, p->cfg.xm6_mode,
                                                               d->y_dma, d->uv_dma,
@@ -1092,7 +1097,8 @@ void z8_nfsp_worker(struct z8_native_filmsim_photo *p)
                     if (hrc == Z8_XM6_STILL_OK) {
                         plane_copied[j] = 1u;
                         plane_hdf_done[j] = 1u;
-                        plane_cpu_dirty[j] = 0u;
+                        plane_y_cpu_dirty[j] = 0u;
+                        plane_uv_cpu_dirty[j] = 0u;
                         any_xm6_ok = 1;
                         xm6_total_us += dt_us;
                         if (can_fuse) {
@@ -1163,9 +1169,9 @@ void z8_nfsp_worker(struct z8_native_filmsim_photo *p)
                             goto abort_shot;
                         }
                         plane_copied[j] = 1u;
-                        plane_cpu_dirty[j] = 1u;
+                        plane_y_cpu_dirty[j] = 1u;
                         if (p->ops.clean(p->ops.context, d->y, d->y_bytes)) {
-                            plane_cpu_dirty[j] = 0u;
+                            plane_y_cpu_dirty[j] = 0u;
                             grc = xops->still_grain(xm6, p->cfg.xm6_mode,
                                                     d->y_dma, d->y_dma,
                                                     d->roi_w, d->roi_h,
@@ -1187,7 +1193,7 @@ void z8_nfsp_worker(struct z8_native_filmsim_photo *p)
                     if (grc == Z8_XM6_STILL_OK) {
                         plane_copied[j] = 1u;
                         plane_grain_done[j] = 1u;
-                        plane_cpu_dirty[j] = 0u;
+                        plane_y_cpu_dirty[j] = 0u;
                         any_xm6_ok = 1;
                         xm6_total_us += dt_us;
                     }
@@ -1202,7 +1208,8 @@ void z8_nfsp_worker(struct z8_native_filmsim_photo *p)
                     goto abort_shot;
                 }
                 plane_copied[j] = 1u;
-                plane_cpu_dirty[j] = 1u;
+                plane_y_cpu_dirty[j] = 1u;
+                plane_uv_cpu_dirty[j] = d->uv ? 1u : 0u;
 
                 size_t yo = (size_t)d->roi_y * d->source.y_stride + d->roi_x;
                 size_t co = (size_t)d->roi_y * d->source.uv_stride + d->roi_x;
@@ -1213,7 +1220,8 @@ void z8_nfsp_worker(struct z8_native_filmsim_photo *p)
                 if (iommu_ok) {
                     if (p->ops.clean(p->ops.context, d->y, d->y_bytes) &&
                         (!d->uv || p->ops.clean(p->ops.context, d->uv, d->uv_bytes))) {
-                        plane_cpu_dirty[j] = 0u;
+                        plane_y_cpu_dirty[j] = 0u;
+                        plane_uv_cpu_dirty[j] = 0u;
                         int dirty_abort = 0;
                         if (want_hdf) {
                             int hrc = can_fuse
@@ -1327,7 +1335,8 @@ void z8_nfsp_worker(struct z8_native_filmsim_photo *p)
                 if (lrc == Z8_XM6_STILL_OK) {
                     plane_copied[j] = 1u;
                     plane_lut_done[j] = 1u;
-                    plane_cpu_dirty[j] = 0u;
+                    plane_y_cpu_dirty[j] = 0u;
+                    plane_uv_cpu_dirty[j] = 0u;
                     any_xm6_ok = 1;
                     xm6_total_us += dt_us;
 
@@ -1428,7 +1437,8 @@ void z8_nfsp_worker(struct z8_native_filmsim_photo *p)
                 goto abort_shot;
             }
             plane_copied[j] = 1u;
-            plane_cpu_dirty[j] = 1u;
+            plane_y_cpu_dirty[j] = 1u;
+            plane_uv_cpu_dirty[j] = d->uv ? 1u : 0u;
         }
     }
 
@@ -1471,7 +1481,8 @@ void z8_nfsp_worker(struct z8_native_filmsim_photo *p)
         }
         for (uint32_t j = 0u; j < p->count; ++j) {
             plane_hdf_done[j] = 1u;
-            plane_cpu_dirty[j] = 1u;
+            plane_y_cpu_dirty[j] = 1u;
+            plane_uv_cpu_dirty[j] = 1u;
         }
     }
 
@@ -1511,27 +1522,35 @@ void z8_nfsp_worker(struct z8_native_filmsim_photo *p)
                 goto process_done;
             }
             plane_lut_done[j] = 1u;
-            plane_cpu_dirty[j] = 1u;
+            plane_y_cpu_dirty[j] = 1u;
+            plane_uv_cpu_dirty[j] = 1u;
 
-            /* Optional XM6 Stage 1 HDF + Stage 2 Grain chaining directly after CPU 3D LUT */
-            if ((want_hdf || run_grain) && try_xm6 && xops->hw_ready(xm6, p->cfg.xm6_mode)) {
+            /* Optional XM6 Stage 1 HDF + Stage 2 Grain chaining directly after CPU 3D LUT.
+             * Track Y and UV dirtiness independently so Pre-LUT Halation V6 + Grain only
+             * checks IOMMU and cleans Y (skipping 47-94 MiB of redundant UV/Y cleans!). */
+            int need_xm6_hdf = want_hdf && !plane_hdf_done[j];
+            int can_grain_xm6 = run_grain && !plane_grain_done[j] && (assets.xm6_zf_raw_buf != 0);
+            if ((need_xm6_hdf || can_grain_xm6) && try_xm6 && xops->hw_ready(xm6, p->cfg.xm6_mode)) {
                 uint32_t y_roi_span = (uint32_t)(d->y_bytes - yo);
                 uint32_t c_roi_span = (uint32_t)(d->uv_bytes - co);
                 int iommu_ok = xops->check_iommu(xm6, d->y_dma + yo, y_roi_span) &&
-                               (!want_hdf || xops->check_iommu(xm6, d->uv_dma + co, c_roi_span));
+                               (!need_xm6_hdf || xops->check_iommu(xm6, d->uv_dma + co, c_roi_span));
                 if (iommu_ok &&
-                    p->ops.clean(p->ops.context, d->y, d->y_bytes) &&
-                    p->ops.clean(p->ops.context, d->uv, d->uv_bytes)) {
+                    (!plane_y_cpu_dirty[j] || p->ops.clean(p->ops.context, d->y, d->y_bytes)) &&
+                    (!need_xm6_hdf || !plane_uv_cpu_dirty[j] || p->ops.clean(p->ops.context, d->uv, d->uv_bytes))) {
                     uint8_t reduced_res = (j == main_idx) ? 0u : 1u;
                     uint32_t grain_seed = xops->fold_grain_seed(
                         p->job.shot_id ^ ((uint64_t)j * UINT64_C(0x9E3779B97F4A7C15)));
-                    int can_grain_xm6 = run_grain && (assets.xm6_zf_raw_buf != 0);
-                    int can_fuse = nfsp_can_fuse_hdf_grain(xops, want_hdf, can_grain_xm6,
+                    int can_fuse = nfsp_can_fuse_hdf_grain(xops, need_xm6_hdf, can_grain_xm6,
                                                            p->cfg.zf_size, reduced_res);
                     uint32_t dt_us = 0u;
-                    plane_cpu_dirty[j] = 0u;
+                    int xm6_hdf_ran = 0;
+                    plane_y_cpu_dirty[j] = 0u;
+                    if (need_xm6_hdf) {
+                        plane_uv_cpu_dirty[j] = 0u;
+                    }
 
-                    if (want_hdf && !plane_hdf_done[j]) {
+                    if (need_xm6_hdf) {
                         int hrc = can_fuse
                                       ? xops->still_hdf_fused(xm6, p->cfg.xm6_mode,
                                                               d->y_dma + yo, d->uv_dma + co,
@@ -1558,6 +1577,7 @@ void z8_nfsp_worker(struct z8_native_filmsim_photo *p)
                         }
                         if (hrc == Z8_XM6_STILL_OK) {
                             plane_hdf_done[j] = 1u;
+                            xm6_hdf_ran = 1;
                             if (can_fuse) {
                                 plane_grain_done[j] = 1u;
                             }
@@ -1593,7 +1613,8 @@ void z8_nfsp_worker(struct z8_native_filmsim_photo *p)
                         } else if (grc == Z8_XM6_STILL_FALLBACK_DIRTY) {
                             p->kernel_result = Z8_FS_E_INTERNAL;
                             goto process_done;
-                        } else if (plane_hdf_done[j]) {
+                        } else if (xm6_hdf_ran) {
+                            /* Invalidate CPU cache when XM6 wrote HDF to DRAM Y before ARM Grain runs. */
                             (void)p->ops.clean(p->ops.context, d->y, d->y_bytes);
                         }
                     }
@@ -1604,7 +1625,9 @@ void z8_nfsp_worker(struct z8_native_filmsim_photo *p)
 
     int any_xm6_retained = 0;
     for (uint32_t j = 0u; j < p->count; ++j) {
-        if (plane_hdf_done[j] || plane_grain_done[j] || (want_lut && plane_lut_done[j] && !plane_cpu_dirty[j])) {
+        if (plane_hdf_done[j] || plane_grain_done[j] ||
+            (want_lut && plane_lut_done[j] && !plane_y_cpu_dirty[j] &&
+             (!p->planes[j].uv || !plane_uv_cpu_dirty[j]))) {
             any_xm6_retained = 1;
             break;
         }
@@ -1661,7 +1684,10 @@ void z8_nfsp_worker(struct z8_native_filmsim_photo *p)
             }
             ws_cpu_dirty = 1;
             for (uint32_t j = 0u; j < p->count; ++j) {
-                plane_cpu_dirty[j] = 1u;
+                plane_y_cpu_dirty[j] = 1u;
+                if (want_hdf && p->planes[j].uv) {
+                    plane_uv_cpu_dirty[j] = 1u;
+                }
             }
         } else {
             /* Partial XM6 completion: run ARM NEON only for remaining planes/stages */
@@ -1697,7 +1723,10 @@ void z8_nfsp_worker(struct z8_native_filmsim_photo *p)
                             hjob.analysis_index = hjob.count;
                         }
                         hjob.planes[hjob.count++] = p->job.planes[j];
-                        plane_cpu_dirty[j] = 1u;
+                        plane_y_cpu_dirty[j] = 1u;
+                        if (p->planes[j].uv) {
+                            plane_uv_cpu_dirty[j] = 1u;
+                        }
                     }
                 }
                 if (hjob.count > 0u) {
@@ -1720,7 +1749,7 @@ void z8_nfsp_worker(struct z8_native_filmsim_photo *p)
                         uint32_t gstages = 0u;
                         gjob.stages_applied_out = &gstages;
                         ws_cpu_dirty = 1;
-                        plane_cpu_dirty[j] = 1u;
+                        plane_y_cpu_dirty[j] = 1u;
                         rc = z8_filmsim_apply_group(&gjob, p->workspace, ws_bytes);
                         combined_stages |= gstages;
                         if (rc != Z8_FS_OK) {
@@ -1740,6 +1769,12 @@ process_done:
         assets_held = 0;
     }
 
+    if (p->kernel_result == Z8_FS_HUNG_SMP) {
+        hung_dma_abort = 1;
+        abort_reason = Z8_NFSP_TIMEOUT;
+        abort_count_fail = 1;
+        goto abort_shot;
+    }
     if (p->kernel_result == Z8_FS_BYPASS) {
         abort_reason = Z8_NFSP_DISABLED;
         abort_count_bypass = 1;
@@ -1763,23 +1798,25 @@ process_done:
      * the 90 MiB clean!), then tag blocks with Z8_NFSP_USED_CLEANED_BIT. */
     nfsp_hb_enter(FX_Z8_STAGE_JPEG_CACHE_MAINT, p->shot_seq, p->last_stages_applied);
     for (uint32_t j = 0u; j < p->count; ++j) {
-        if (!plane_cpu_dirty[j]) {
-            continue;
-        }
         struct z8_nfsp_plane *d = &p->planes[j];
-        if (cancelled_cb(p) ||
-            !p->ops.clean(p->ops.context, d->y, d->y_bytes)) {
-            abort_reason = Z8_NFSP_POOL;
-            abort_count_fail = 1;
-            goto abort_shot;
+        if (plane_y_cpu_dirty[j]) {
+            if (cancelled_cb(p) ||
+                !p->ops.clean(p->ops.context, d->y, d->y_bytes)) {
+                abort_reason = Z8_NFSP_POOL;
+                abort_count_fail = 1;
+                goto abort_shot;
+            }
+            nfsp_hb_progress();
         }
-        nfsp_hb_progress();
-        if (d->uv && !p->ops.clean(p->ops.context, d->uv, d->uv_bytes)) {
-            abort_reason = Z8_NFSP_POOL;
-            abort_count_fail = 1;
-            goto abort_shot;
+        if (d->uv && plane_uv_cpu_dirty[j]) {
+            if (cancelled_cb(p) ||
+                !p->ops.clean(p->ops.context, d->uv, d->uv_bytes)) {
+                abort_reason = Z8_NFSP_POOL;
+                abort_count_fail = 1;
+                goto abort_shot;
+            }
+            nfsp_hb_progress();
         }
-        nfsp_hb_progress();
     }
     if (ws_cpu_dirty && p->workspace && ws_bytes > 0u &&
         (cancelled_cb(p) || !p->ops.clean(p->ops.context, (uint8_t *)p->workspace, ws_bytes))) {

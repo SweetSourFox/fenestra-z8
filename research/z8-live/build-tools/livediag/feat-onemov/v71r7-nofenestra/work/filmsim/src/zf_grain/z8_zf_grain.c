@@ -11,6 +11,45 @@
 #include "z8_zf_grain.h"
 #include "z8_zf_grain_kernels.h"
 
+/* Place still-only Film Grain orchestrator / validator helpers in Bank 2
+ * (.v71r7_lut_menu.zf_still) on bare-metal EL1 builds to preserve >= 4 KiB
+ * free headroom in the .filmsim RX bank (matching z8_xm6_bridge.c). */
+#if !defined(FILMSIM_HOST_TEST) && !defined(V71R7_HOST_TEST) && \
+    defined(__aarch64__) && !defined(__linux__) && !defined(__APPLE__)
+#define ZF_STILL_SEC __attribute__((section(".v71r7_lut_menu.zf_still")))
+#else
+#define ZF_STILL_SEC
+#endif
+
+typedef void (*Z8ZfSmpStripeFn)(void *ctx, uint32_t row_begin, uint32_t row_end, unsigned worker_idx);
+#if defined(FILMSIM_HOST_TEST) || defined(ZF_GRAIN_WEAK_SMP)
+#if defined(__GNUC__) || defined(__clang__)
+#define ZF_SMP_SUPPORTED 1
+#define ZF_SMP_WEAK      1
+extern int v71r7_smp_ensure_started(void) __attribute__((weak));
+extern int v71r7_smp_run_stripes_copy(uint64_t helper_owner, uint32_t total_rows,
+                                      uint32_t stripe_rows, Z8ZfSmpStripeFn fn,
+                                      const void *ctx_src, size_t ctx_bytes,
+                                      unsigned caller_hb_slot) __attribute__((weak));
+#endif
+#elif defined(__GNUC__) || defined(__clang__)
+/* Bare-metal EL1 firmware: strong externs (ZERO .got section, direct PC-relative bl). */
+#define ZF_SMP_SUPPORTED 1
+#define ZF_SMP_WEAK      0
+extern int v71r7_smp_ensure_started(void);
+extern int v71r7_smp_run_stripes_copy(uint64_t helper_owner, uint32_t total_rows,
+                                      uint32_t stripe_rows, Z8ZfSmpStripeFn fn,
+                                      const void *ctx_src, size_t ctx_bytes,
+                                      unsigned caller_hb_slot);
+#endif
+#define ZF_SMP_OWNER_JPEG     UINT64_C(0x01000000)
+#define ZF_SMP_HB_JPEG        0U
+#define ZF_SMP_MAX_WORKERS    3U
+#define ZF_SMP_BAND_ROWS      512U
+#define ZF_SMP_BAND_ROWS_MAX  544U  /* 512 + 32 merged tail */
+#define ZF_SMP_MAX_STRIPS     9U    /* ceil(8256 / 1024) = 9 */
+#define ZF_SMP_MAX_HALO       4U    /* max r_tot = r1 + r2 = 2 + 2 */
+
 #define ZF_GRAIN_TILE_W       1024U
 #define ZF_GRAIN_ROW_PAD      16U
 #define ZF_GRAIN_ROW_STRIDE   1072U /* 16 left + 1032 (1024 + 8 halo) + 24 right */
@@ -32,7 +71,13 @@ typedef struct {
     uint32_t row_seed_jump[32];                      /* 128 B */
     uint32_t gf2_tmp_a[32];                          /* 128 B */
     uint32_t gf2_tmp_b[32];                          /* 128 B */
-    uint8_t  halo_prev[Z8_ZF_GRAIN_MAX_HEIGHT * 4U]; /* 33,024 B */
+    uint8_t  s16_blur3_safe;
+    uint8_t  s16_blur5_safe;
+    uint8_t  s16_mul_safe;
+    uint8_t  pad0[13];
+} ZfGrainShared;                                     /* 15,920 B (16B aligned) */
+
+typedef struct {
     union {
         uint8_t u8[5][ZF_GRAIN_ROW_STRIDE];
         int16_t s16[5][ZF_GRAIN_ROW_STRIDE];
@@ -44,13 +89,32 @@ typedef struct {
     uint8_t  src_y_ring[5][ZF_GRAIN_ROW_STRIDE];     /* 5,360 B */
     uint8_t  stage_in_u8[ZF_GRAIN_ROW_STRIDE];       /* 1,072 B */
     int16_t  stage_out_s16[ZF_GRAIN_ROW_STRIDE];     /* 2,144 B */
-    uint8_t  s16_blur3_safe;
-    uint8_t  s16_blur5_safe;
-    uint8_t  s16_mul_safe;
+} ZfGrainWorkerRing;                                 /* 30,016 B (16B aligned) */
+
+typedef struct {
+    ZfGrainShared     sh;                            /* 15,920 B */
+    uint8_t           halo_prev[Z8_ZF_GRAIN_MAX_HEIGHT * 4U]; /* 33,024 B */
+    ZfGrainWorkerRing ring;                          /* 30,016 B */
 } ZfGrainScratch;
 
 _Static_assert(sizeof(ZfGrainScratch) <= Z8_ZF_GRAIN_WORKSPACE_BYTES,
                "ZfGrainScratch must fit inside 80 KiB Z8_ZF_GRAIN_WORKSPACE_BYTES");
+
+typedef struct {
+    ZfGrainShared          sh;                       /* 15,920 B */
+    z8_zf_grain_plane_job  job_copy;                 /* 96 B (quarantined inside ws, 0 stack ptrs!) */
+    uint32_t               strip_x0[ZF_SMP_MAX_STRIPS + 1U];
+    uint32_t               n_strips;
+    uint32_t               cancel_flag;
+    uint32_t               strips_done;
+    uint32_t               pad1[3];
+    uint8_t                h_buf[2][ZF_SMP_MAX_HALO][Z8_ZF_GRAIN_MAX_WIDTH]; /* 66,048 B */
+    uint8_t                v_halo[ZF_SMP_MAX_STRIPS - 1U][ZF_SMP_BAND_ROWS_MAX][2U * ZF_SMP_MAX_HALO]; /* 34,816 B */
+    ZfGrainWorkerRing      w[ZF_SMP_MAX_WORKERS];    /* 90,048 B */
+} ZfGrainSmpWs;
+
+_Static_assert(sizeof(ZfGrainSmpWs) <= 229376U,
+               "ZfGrainSmpWs must fit comfortably inside 512 KiB FilmSim workspace");
 
 typedef struct {
     int16_t  grain_map[6896];                         /* 13,792 B (offset 0) */
@@ -153,7 +217,7 @@ static uint32_t gf2_mat_vec(const uint32_t mat[32], uint32_t v)
     return out;
 }
 
-static void gf2_mat_mul(const uint32_t a[32], const uint32_t b[32], uint32_t out[32])
+static ZF_STILL_SEC void gf2_mat_mul(const uint32_t a[32], const uint32_t b[32], uint32_t out[32])
 {
     for (uint32_t j = 0U; j < 32U; ++j) {
         out[j] = gf2_mat_vec(a, b[j]);
@@ -161,8 +225,8 @@ static void gf2_mat_mul(const uint32_t a[32], const uint32_t b[32], uint32_t out
 }
 
 /* Compute M^steps in GF(2)^32 for xorshift32 row-stride jumping without stack arrays. */
-static void build_xorshift_jump_matrix(uint32_t steps, uint32_t out_mat[32],
-                                       uint32_t base[32], uint32_t tmp[32])
+static ZF_STILL_SEC void build_xorshift_jump_matrix(uint32_t steps, uint32_t out_mat[32],
+                                                    uint32_t base[32], uint32_t tmp[32])
 {
     for (uint32_t i = 0U; i < 32U; ++i) {
         out_mat[i] = UINT32_C(1) << i;
@@ -226,7 +290,7 @@ uint32_t z8_zf_grain_crc32_update(uint32_t crc, const void *data, size_t bytes)
     return ~c;
 }
 
-int z8_zf_grain_validate_bin(const void *buffer, size_t bytes, z8_zf_grain_maps *maps_out)
+ZF_STILL_SEC int z8_zf_grain_validate_bin(const void *buffer, size_t bytes, z8_zf_grain_maps *maps_out)
 {
     if (!buffer) return Z8_ZF_GRAIN_E_ARGUMENT;
     if (bytes != Z8_ZF_GRAIN_FILE_BYTES) return Z8_ZF_GRAIN_E_CAPACITY;
@@ -366,23 +430,23 @@ static int32_t scan_map_max_abs(const int16_t *grain_map)
     return max_abs;
 }
 
-static void prepare_scratch_tables(ZfGrainScratch *sc, const int16_t *map_a,
+static void prepare_scratch_tables(ZfGrainShared *sh, const int16_t *map_a,
                                    const z8_zf_grain_dsp_params *p)
 {
     /* 1. Scale 83x83 int16 map: grain_map[i] = (w * mapA[i]) >> 4 (mapB == 0). */
-    zf_grain_scale_map_s16(map_a, Z8_ZF_GRAIN_MAP_ELEMENTS, p->blend_w, sc->grain_map);
-    int32_t max_abs = scan_map_max_abs(sc->grain_map);
-    sc->s16_mul_safe   = (max_abs <= 511)  ? 1U : 0U;
-    sc->s16_blur3_safe = (max_abs <= 2047) ? 1U : 0U;
-    sc->s16_blur5_safe = (max_abs <= 4095) ? 1U : 0U;
+    zf_grain_scale_map_s16(map_a, Z8_ZF_GRAIN_MAP_ELEMENTS, p->blend_w, sh->grain_map);
+    int32_t max_abs = scan_map_max_abs(sh->grain_map);
+    sh->s16_mul_safe   = (max_abs <= 511)  ? 1U : 0U;
+    sh->s16_blur3_safe = (max_abs <= 2047) ? 1U : 0U;
+    sh->s16_blur5_safe = (max_abs <= 4095) ? 1U : 0U;
 
     /* 2. Staggered coordinate LUT (period P*M = 5*83 = 415, tiled for contiguous strip reads). */
     for (uint32_t k = 0U; k < ZF_GRAIN_IDX_PERIOD; ++k) {
-        sc->idx_lut[k] = (uint8_t)(((k / Z8_ZF_GRAIN_TILE_PERIOD) * Z8_ZF_GRAIN_TILE_STEP +
+        sh->idx_lut[k] = (uint8_t)(((k / Z8_ZF_GRAIN_TILE_PERIOD) * Z8_ZF_GRAIN_TILE_STEP +
                                     (k % Z8_ZF_GRAIN_TILE_PERIOD)) % Z8_ZF_GRAIN_MAP_DIM);
     }
     for (uint32_t k = ZF_GRAIN_IDX_PERIOD; k < ZF_GRAIN_IDX_LEN; ++k) {
-        sc->idx_lut[k] = sc->idx_lut[k - ZF_GRAIN_IDX_PERIOD];
+        sh->idx_lut[k] = sh->idx_lut[k - ZF_GRAIN_IDX_PERIOD];
     }
 
     /* 3. Shadow-weighted color negative film grain envelope (V2: peak in thin Y=20..65 shadows,
@@ -401,7 +465,7 @@ static void prepare_scratch_tables(ZfGrainScratch *sc, const int16_t *map_a,
         } else {
             t = 5U;
         }
-        sc->tone_lut[yv] = (uint8_t)t;
+        sh->tone_lut[yv] = (uint8_t)t;
     }
 }
 
@@ -416,7 +480,7 @@ static void blur_radii_from_size(uint8_t blur_size, uint32_t *r1_out, uint32_t *
     }
 }
 
-static __attribute__((noinline)) int run_no_blur_pass(
+static __attribute__((noinline)) ZF_STILL_SEC int run_no_blur_pass(
     const z8_zf_grain_plane_job *job, ZfGrainScratch *sc,
     uint32_t seed0, int std_knees, int sharp)
 {
@@ -431,21 +495,21 @@ static __attribute__((noinline)) int run_no_blur_pass(
         }
         const uint8_t *src_row = job->src_y + (size_t)y * job->src_y_stride;
         uint8_t *dst_row = job->dst_y + (size_t)y * job->dst_y_stride;
-        const int16_t *gm_row = sc->grain_map + (size_t)sc->idx_lut[y % ZF_GRAIN_IDX_PERIOD] * Z8_ZF_GRAIN_MAP_DIM;
+        const int16_t *gm_row = sc->sh.grain_map + (size_t)sc->sh.idx_lut[y % ZF_GRAIN_IDX_PERIOD] * Z8_ZF_GRAIN_MAP_DIM;
 
         for (uint32_t x0 = 0U; x0 < w; x0 += ZF_GRAIN_TILE_W) {
             uint32_t chunk = w - x0;
             if (chunk > ZF_GRAIN_TILE_W) chunk = ZF_GRAIN_TILE_W;
-            const uint8_t *x_idx = sc->idx_lut + (x0 % ZF_GRAIN_IDX_PERIOD);
+            const uint8_t *x_idx = sc->sh.idx_lut + (x0 % ZF_GRAIN_IDX_PERIOD);
             if (sharp) {
                 state = zf_grain_apply_line_sharp_fast(
-                    src_row + x0, sc->stage_out_s16, gm_row, x_idx,
-                    sc->tone_lut, chunk, state, 0U, std_knees, sc->s16_mul_safe);
-                zf_grain_add_delta_u8_row(src_row + x0, sc->stage_out_s16, dst_row + x0, chunk);
+                    src_row + x0, sc->ring.stage_out_s16, gm_row, x_idx,
+                    sc->sh.tone_lut, chunk, state, 0U, std_knees, sc->sh.s16_mul_safe);
+                zf_grain_add_delta_u8_row(src_row + x0, sc->ring.stage_out_s16, dst_row + x0, chunk);
             } else {
                 state = zf_grain_apply_line_exact(
                     src_row + x0, dst_row + x0, gm_row, x_idx,
-                    sc->tone_lut, chunk, state, 0U, std_knees);
+                    sc->sh.tone_lut, chunk, state, 0U, std_knees);
             }
         }
         dirty = 1;
@@ -455,75 +519,153 @@ static __attribute__((noinline)) int run_no_blur_pass(
 
 typedef struct {
     const z8_zf_grain_plane_job *job;
-    ZfGrainScratch              *sc;
+    const ZfGrainShared         *sh;
+    ZfGrainWorkerRing           *wr;
+    const uint8_t               *x_idx;
     uint32_t                     x0;
     uint32_t                     strip_w;
-    uint32_t                     p1_x0;
+    uint32_t                     r1;
     uint32_t                     r2;
-    int                          in_place;
-    int                          sharp;
+    uint32_t                     noisy_len;
+    uint32_t                     p1_len;
+    uint32_t                     bit_off;
+    uint32_t                     off1;
+    uint32_t                     ring_base;
+    uint32_t                     p2_base;
+    uint32_t                     p1_out_y;
+    uint32_t                     p1_hi;
+    uint32_t                     y_end;
     uint32_t                     p2_out_y;
-    int                          dirty;
+    uint8_t                      pad_l;
+    uint8_t                      pad_r;
+    uint8_t                      std_knees;
+    uint8_t                      in_place;
+    uint8_t                      sharp;
+    uint8_t                      dirty;
 } Stage2Ctx;
 
 static void pump_stage2(Stage2Ctx *c, uint32_t p2_in_y)
 {
     uint32_t h = c->job->height;
+    uint32_t y_end = c->y_end;
     uint32_t r2 = c->r2;
     uint32_t off2 = ZF_GRAIN_ROW_PAD;
 
-    while (c->p2_out_y < h && (p2_in_y == h - 1U || c->p2_out_y + r2 <= p2_in_y)) {
+    while (c->p2_out_y < y_end && (p2_in_y == h - 1U || c->p2_out_y + r2 <= p2_in_y)) {
         uint32_t oy = c->p2_out_y;
         uint8_t *dst_ptr = c->job->dst_y + (size_t)oy * c->job->dst_y_stride + c->x0;
 
         if (!c->sharp) {
             if (r2 == 1U) {
-                const uint8_t *a0 = c->sc->ring2.u8[reflect101((int32_t)oy - 1, h) % 5U] + off2;
-                const uint8_t *a1 = c->sc->ring2.u8[oy % 5U] + off2;
-                const uint8_t *a2 = c->sc->ring2.u8[reflect101((int32_t)oy + 1, h) % 5U] + off2;
+                const uint8_t *a0 = c->wr->ring2.u8[reflect101((int32_t)oy - 1, h) % 5U] + off2;
+                const uint8_t *a1 = c->wr->ring2.u8[oy % 5U] + off2;
+                const uint8_t *a2 = c->wr->ring2.u8[reflect101((int32_t)oy + 1, h) % 5U] + off2;
                 zf_grain_blur3_u8_row(a0, a1, a2, dst_ptr, c->strip_w);
             } else {
-                const uint8_t *a0 = c->sc->ring2.u8[reflect101((int32_t)oy - 2, h) % 5U] + off2;
-                const uint8_t *a1 = c->sc->ring2.u8[reflect101((int32_t)oy - 1, h) % 5U] + off2;
-                const uint8_t *a2 = c->sc->ring2.u8[oy % 5U] + off2;
-                const uint8_t *a3 = c->sc->ring2.u8[reflect101((int32_t)oy + 1, h) % 5U] + off2;
-                const uint8_t *a4 = c->sc->ring2.u8[reflect101((int32_t)oy + 2, h) % 5U] + off2;
+                const uint8_t *a0 = c->wr->ring2.u8[reflect101((int32_t)oy - 2, h) % 5U] + off2;
+                const uint8_t *a1 = c->wr->ring2.u8[reflect101((int32_t)oy - 1, h) % 5U] + off2;
+                const uint8_t *a2 = c->wr->ring2.u8[oy % 5U] + off2;
+                const uint8_t *a3 = c->wr->ring2.u8[reflect101((int32_t)oy + 1, h) % 5U] + off2;
+                const uint8_t *a4 = c->wr->ring2.u8[reflect101((int32_t)oy + 2, h) % 5U] + off2;
                 zf_grain_blur5_u8_row(a0, a1, a2, a3, a4, dst_ptr, c->strip_w);
             }
         } else {
             if (r2 == 1U) {
-                const int16_t *a0 = c->sc->ring2.s16[reflect101((int32_t)oy - 1, h) % 5U] + off2;
-                const int16_t *a1 = c->sc->ring2.s16[oy % 5U] + off2;
-                const int16_t *a2 = c->sc->ring2.s16[reflect101((int32_t)oy + 1, h) % 5U] + off2;
-                if (c->sc->s16_blur3_safe) {
-                    zf_grain_blur3_s16_row_fast(a0, a1, a2, c->sc->stage_out_s16, c->strip_w);
+                const int16_t *a0 = c->wr->ring2.s16[reflect101((int32_t)oy - 1, h) % 5U] + off2;
+                const int16_t *a1 = c->wr->ring2.s16[oy % 5U] + off2;
+                const int16_t *a2 = c->wr->ring2.s16[reflect101((int32_t)oy + 1, h) % 5U] + off2;
+                if (c->sh->s16_blur3_safe) {
+                    zf_grain_blur3_s16_row_fast(a0, a1, a2, c->wr->stage_out_s16, c->strip_w);
                 } else {
-                    zf_grain_blur3_s16_row(a0, a1, a2, c->sc->stage_out_s16, c->strip_w);
+                    zf_grain_blur3_s16_row(a0, a1, a2, c->wr->stage_out_s16, c->strip_w);
                 }
             } else {
-                const int16_t *a0 = c->sc->ring2.s16[reflect101((int32_t)oy - 2, h) % 5U] + off2;
-                const int16_t *a1 = c->sc->ring2.s16[reflect101((int32_t)oy - 1, h) % 5U] + off2;
-                const int16_t *a2 = c->sc->ring2.s16[oy % 5U] + off2;
-                const int16_t *a3 = c->sc->ring2.s16[reflect101((int32_t)oy + 1, h) % 5U] + off2;
-                const int16_t *a4 = c->sc->ring2.s16[reflect101((int32_t)oy + 2, h) % 5U] + off2;
-                if (c->sc->s16_blur5_safe) {
-                    zf_grain_blur5_s16_row_fast(a0, a1, a2, a3, a4, c->sc->stage_out_s16, c->strip_w);
+                const int16_t *a0 = c->wr->ring2.s16[reflect101((int32_t)oy - 2, h) % 5U] + off2;
+                const int16_t *a1 = c->wr->ring2.s16[reflect101((int32_t)oy - 1, h) % 5U] + off2;
+                const int16_t *a2 = c->wr->ring2.s16[oy % 5U] + off2;
+                const int16_t *a3 = c->wr->ring2.s16[reflect101((int32_t)oy + 1, h) % 5U] + off2;
+                const int16_t *a4 = c->wr->ring2.s16[reflect101((int32_t)oy + 2, h) % 5U] + off2;
+                if (c->sh->s16_blur5_safe) {
+                    zf_grain_blur5_s16_row_fast(a0, a1, a2, a3, a4, c->wr->stage_out_s16, c->strip_w);
                 } else {
-                    zf_grain_blur5_s16_row(a0, a1, a2, a3, a4, c->sc->stage_out_s16, c->strip_w);
+                    zf_grain_blur5_s16_row(a0, a1, a2, a3, a4, c->wr->stage_out_s16, c->strip_w);
                 }
             }
             const uint8_t *orig_y = c->in_place
-                ? c->sc->src_y_ring[oy % 5U]
+                ? c->wr->src_y_ring[oy % 5U]
                 : (c->job->src_y + (size_t)oy * c->job->src_y_stride + c->x0);
-            zf_grain_add_delta_u8_row(orig_y, c->sc->stage_out_s16, dst_ptr, c->strip_w);
+            zf_grain_add_delta_u8_row(orig_y, c->wr->stage_out_s16, dst_ptr, c->strip_w);
         }
 
-        c->dirty = 1;
+        c->dirty = 1U;
         c->p2_out_y++;
     }
 }
 
-static __attribute__((noinline)) int run_blur_cascade(
+static __attribute__((noinline)) uint32_t pump_strip_row(
+    Stage2Ctx *c, const uint8_t *in_ptr, uint32_t y, uint32_t s_row)
+{
+    uint32_t h = c->job->height;
+    uint32_t r1 = c->r1;
+    uint32_t r2 = c->r2;
+    const int16_t *gm_row = c->sh->grain_map +
+        (size_t)c->sh->idx_lut[y % ZF_GRAIN_IDX_PERIOD] * Z8_ZF_GRAIN_MAP_DIM;
+    uint32_t s_after;
+
+    if (!c->sharp) {
+        uint8_t *dst_slot = (r1 > 0U)
+            ? (c->wr->ring1.u8[y % 5U] + c->ring_base)
+            : (c->wr->ring2.u8[y % 5U] + c->ring_base);
+        s_after = zf_grain_apply_line_exact(
+            in_ptr, dst_slot, gm_row, c->x_idx, c->sh->tone_lut,
+            c->noisy_len, s_row, c->bit_off, (int)c->std_knees);
+        pad_row_u8(dst_slot, c->noisy_len, (r1 > 0U) ? r1 : r2, (int)c->pad_l, (int)c->pad_r);
+    } else {
+        int16_t *dst_slot = (r1 > 0U)
+            ? (c->wr->ring1.s16[y % 5U] + c->ring_base)
+            : (c->wr->ring2.s16[y % 5U] + c->ring_base);
+        s_after = zf_grain_apply_line_sharp_fast(
+            in_ptr, dst_slot, gm_row, c->x_idx, c->sh->tone_lut,
+            c->noisy_len, s_row, c->bit_off, (int)c->std_knees, c->sh->s16_mul_safe);
+        pad_row_s16(dst_slot, c->noisy_len, (r1 > 0U) ? r1 : r2, (int)c->pad_l, (int)c->pad_r);
+    }
+
+    if (r1 > 0U) {
+        while (c->p1_out_y < c->p1_hi && (y == h - 1U || c->p1_out_y + r1 <= y)) {
+            uint32_t oy1 = c->p1_out_y;
+            if (!c->sharp) {
+                const uint8_t *a0 = c->wr->ring1.u8[reflect101((int32_t)oy1 - 2, h) % 5U] + c->off1;
+                const uint8_t *a1 = c->wr->ring1.u8[reflect101((int32_t)oy1 - 1, h) % 5U] + c->off1;
+                const uint8_t *a2 = c->wr->ring1.u8[oy1 % 5U] + c->off1;
+                const uint8_t *a3 = c->wr->ring1.u8[reflect101((int32_t)oy1 + 1, h) % 5U] + c->off1;
+                const uint8_t *a4 = c->wr->ring1.u8[reflect101((int32_t)oy1 + 2, h) % 5U] + c->off1;
+                uint8_t *p2_slot = c->wr->ring2.u8[oy1 % 5U] + c->p2_base;
+                zf_grain_blur5_u8_row(a0, a1, a2, a3, a4, p2_slot, c->p1_len);
+                pad_row_u8(p2_slot, c->p1_len, r2, (int)c->pad_l, (int)c->pad_r);
+            } else {
+                const int16_t *a0 = c->wr->ring1.s16[reflect101((int32_t)oy1 - 2, h) % 5U] + c->off1;
+                const int16_t *a1 = c->wr->ring1.s16[reflect101((int32_t)oy1 - 1, h) % 5U] + c->off1;
+                const int16_t *a2 = c->wr->ring1.s16[oy1 % 5U] + c->off1;
+                const int16_t *a3 = c->wr->ring1.s16[reflect101((int32_t)oy1 + 1, h) % 5U] + c->off1;
+                const int16_t *a4 = c->wr->ring1.s16[reflect101((int32_t)oy1 + 2, h) % 5U] + c->off1;
+                int16_t *p2_slot = c->wr->ring2.s16[oy1 % 5U] + c->p2_base;
+                if (c->sh->s16_blur5_safe) {
+                    zf_grain_blur5_s16_row_fast(a0, a1, a2, a3, a4, p2_slot, c->p1_len);
+                } else {
+                    zf_grain_blur5_s16_row(a0, a1, a2, a3, a4, p2_slot, c->p1_len);
+                }
+                pad_row_s16(p2_slot, c->p1_len, r2, (int)c->pad_l, (int)c->pad_r);
+            }
+            pump_stage2(c, oy1);
+            c->p1_out_y++;
+        }
+    } else {
+        pump_stage2(c, y);
+    }
+    return s_after;
+}
+
+static __attribute__((noinline)) ZF_STILL_SEC int run_blur_cascade(
     const z8_zf_grain_plane_job *job, ZfGrainScratch *sc,
     uint32_t r1, uint32_t r2, uint32_t seed0, int std_knees, int in_place, int sharp)
 {
@@ -534,10 +676,10 @@ static __attribute__((noinline)) int run_blur_cascade(
 
     if (multi_strip) {
         uint32_t b32 = (w + 31U) >> 5;
-        build_xorshift_jump_matrix(b32, sc->row_seed_jump, sc->gf2_tmp_a, sc->gf2_tmp_b);
+        build_xorshift_jump_matrix(b32, sc->sh.row_seed_jump, sc->sh.gf2_tmp_a, sc->sh.gf2_tmp_b);
     }
 
-    int any_dirty = 0;
+    uint8_t any_dirty = 0U;
     uint32_t x0 = 0U;
 
     while (x0 < w) {
@@ -554,38 +696,40 @@ static __attribute__((noinline)) int run_blur_cascade(
 
         uint32_t hx0 = (x0 > 0U) ? (x0 - r_tot) : 0U;
         uint32_t hx1 = (x1 < w)  ? (x1 + r_tot) : w;
-        uint32_t noisy_len = hx1 - hx0;
-
         uint32_t p1_x0 = (x0 > 0U) ? (x0 - r2) : 0U;
         uint32_t p1_x1 = (x1 < w)  ? (x1 + r2) : w;
-        uint32_t p1_len = p1_x1 - p1_x0;
 
         uint32_t start_blk = hx0 >> 5;
-        uint32_t bit_off = hx0 & 31U;
         uint32_t s_row = seed0;
         for (uint32_t b = 0U; b < start_blk; ++b) {
             s_row = xorshift32_step(s_row);
         }
 
-        int pad_l = (x0 == 0U) ? 1 : 0;
-        int pad_r = (x1 == w)  ? 1 : 0;
-        const uint8_t *x_idx = sc->idx_lut + (hx0 % ZF_GRAIN_IDX_PERIOD);
-        uint32_t p1_out_y = 0U;
-        uint32_t off1      = ZF_GRAIN_ROW_PAD - (x0 - p1_x0);
-        uint32_t ring_base = ZF_GRAIN_ROW_PAD - (x0 - hx0);
-        uint32_t p2_base   = ZF_GRAIN_ROW_PAD - (x0 - p1_x0);
-
         Stage2Ctx s2;
-        s2.job      = job;
-        s2.sc       = sc;
-        s2.x0       = x0;
-        s2.strip_w  = strip_w;
-        s2.p1_x0    = p1_x0;
-        s2.r2       = r2;
-        s2.in_place = in_place;
-        s2.sharp    = sharp;
-        s2.p2_out_y = 0U;
-        s2.dirty    = any_dirty;
+        s2.job       = job;
+        s2.sh        = &sc->sh;
+        s2.wr        = &sc->ring;
+        s2.x_idx     = sc->sh.idx_lut + (hx0 % ZF_GRAIN_IDX_PERIOD);
+        s2.x0        = x0;
+        s2.strip_w   = strip_w;
+        s2.r1        = r1;
+        s2.r2        = r2;
+        s2.noisy_len = hx1 - hx0;
+        s2.p1_len    = p1_x1 - p1_x0;
+        s2.bit_off   = hx0 & 31U;
+        s2.off1      = ZF_GRAIN_ROW_PAD - (x0 - p1_x0);
+        s2.ring_base = ZF_GRAIN_ROW_PAD - (x0 - hx0);
+        s2.p2_base   = ZF_GRAIN_ROW_PAD - (x0 - p1_x0);
+        s2.p1_out_y  = 0U;
+        s2.p1_hi     = h;
+        s2.y_end     = h;
+        s2.p2_out_y  = 0U;
+        s2.pad_l     = (x0 == 0U) ? 1U : 0U;
+        s2.pad_r     = (x1 == w)  ? 1U : 0U;
+        s2.std_knees = (uint8_t)std_knees;
+        s2.in_place  = (uint8_t)in_place;
+        s2.sharp     = (uint8_t)sharp;
+        s2.dirty     = any_dirty;
 
         for (uint32_t y = 0U; y < h; ++y) {
             if (job->cancelled && job->cancelled(job->cancel_context)) {
@@ -595,7 +739,7 @@ static __attribute__((noinline)) int run_blur_cascade(
             const uint8_t *src_row = job->src_y + (size_t)y * job->src_y_stride;
             const uint8_t *in_ptr;
             if (in_place && x0 > 0U) {
-                uint8_t *base_in = sc->stage_in_u8 + ZF_GRAIN_ROW_PAD;
+                uint8_t *base_in = sc->ring.stage_in_u8 + ZF_GRAIN_ROW_PAD;
                 copy_u8(base_in - r_tot, sc->halo_prev + (size_t)y * 4U, r_tot);
                 zf_grain_copy_u8_fast(base_in, src_row + x0, hx1 - x0);
                 in_ptr = base_in - r_tot;
@@ -607,65 +751,11 @@ static __attribute__((noinline)) int run_blur_cascade(
                 copy_u8(sc->halo_prev + (size_t)y * 4U, src_row + (x1 - r_tot), r_tot);
             }
             if (sharp && in_place) {
-                zf_grain_copy_u8_fast(sc->src_y_ring[y % 5U], src_row + x0, strip_w);
+                zf_grain_copy_u8_fast(sc->ring.src_y_ring[y % 5U], src_row + x0, strip_w);
             }
 
-            const int16_t *gm_row = sc->grain_map +
-                (size_t)sc->idx_lut[y % ZF_GRAIN_IDX_PERIOD] * Z8_ZF_GRAIN_MAP_DIM;
-            uint32_t s_after;
-
-            if (!sharp) {
-                uint8_t *dst_slot = (r1 > 0U)
-                    ? (sc->ring1.u8[y % 5U] + ring_base)
-                    : (sc->ring2.u8[y % 5U] + ring_base);
-                s_after = zf_grain_apply_line_exact(
-                    in_ptr, dst_slot, gm_row, x_idx, sc->tone_lut,
-                    noisy_len, s_row, bit_off, std_knees);
-                pad_row_u8(dst_slot, noisy_len, (r1 > 0U) ? r1 : r2, pad_l, pad_r);
-            } else {
-                int16_t *dst_slot = (r1 > 0U)
-                    ? (sc->ring1.s16[y % 5U] + ring_base)
-                    : (sc->ring2.s16[y % 5U] + ring_base);
-                s_after = zf_grain_apply_line_sharp_fast(
-                    in_ptr, dst_slot, gm_row, x_idx, sc->tone_lut,
-                    noisy_len, s_row, bit_off, std_knees, sc->s16_mul_safe);
-                pad_row_s16(dst_slot, noisy_len, (r1 > 0U) ? r1 : r2, pad_l, pad_r);
-            }
-
-            s_row = multi_strip ? gf2_mat_vec(sc->row_seed_jump, s_row) : s_after;
-
-            if (r1 > 0U) {
-                while (p1_out_y < h && (y == h - 1U || p1_out_y + r1 <= y)) {
-                    uint32_t oy1 = p1_out_y;
-                    if (!sharp) {
-                        const uint8_t *a0 = sc->ring1.u8[reflect101((int32_t)oy1 - 2, h) % 5U] + off1;
-                        const uint8_t *a1 = sc->ring1.u8[reflect101((int32_t)oy1 - 1, h) % 5U] + off1;
-                        const uint8_t *a2 = sc->ring1.u8[oy1 % 5U] + off1;
-                        const uint8_t *a3 = sc->ring1.u8[reflect101((int32_t)oy1 + 1, h) % 5U] + off1;
-                        const uint8_t *a4 = sc->ring1.u8[reflect101((int32_t)oy1 + 2, h) % 5U] + off1;
-                        uint8_t *p2_slot = sc->ring2.u8[oy1 % 5U] + p2_base;
-                        zf_grain_blur5_u8_row(a0, a1, a2, a3, a4, p2_slot, p1_len);
-                        pad_row_u8(p2_slot, p1_len, r2, pad_l, pad_r);
-                    } else {
-                        const int16_t *a0 = sc->ring1.s16[reflect101((int32_t)oy1 - 2, h) % 5U] + off1;
-                        const int16_t *a1 = sc->ring1.s16[reflect101((int32_t)oy1 - 1, h) % 5U] + off1;
-                        const int16_t *a2 = sc->ring1.s16[oy1 % 5U] + off1;
-                        const int16_t *a3 = sc->ring1.s16[reflect101((int32_t)oy1 + 1, h) % 5U] + off1;
-                        const int16_t *a4 = sc->ring1.s16[reflect101((int32_t)oy1 + 2, h) % 5U] + off1;
-                        int16_t *p2_slot = sc->ring2.s16[oy1 % 5U] + p2_base;
-                        if (sc->s16_blur5_safe) {
-                            zf_grain_blur5_s16_row_fast(a0, a1, a2, a3, a4, p2_slot, p1_len);
-                        } else {
-                            zf_grain_blur5_s16_row(a0, a1, a2, a3, a4, p2_slot, p1_len);
-                        }
-                        pad_row_s16(p2_slot, p1_len, r2, pad_l, pad_r);
-                    }
-                    pump_stage2(&s2, oy1);
-                    p1_out_y++;
-                }
-            } else {
-                pump_stage2(&s2, y);
-            }
+            uint32_t s_after = pump_strip_row(&s2, in_ptr, y, s_row);
+            s_row = multi_strip ? gf2_mat_vec(sc->sh.row_seed_jump, s_row) : s_after;
         }
 
         any_dirty = s2.dirty;
@@ -674,6 +764,241 @@ static __attribute__((noinline)) int run_blur_cascade(
 
     return Z8_ZF_GRAIN_OK;
 }
+
+#if defined(__GNUC__) || defined(__clang__)
+typedef struct {
+    ZfGrainSmpWs                *ws;
+    const uint8_t               *h_top;
+    uint32_t                     r1;
+    uint32_t                     r2;
+    uint32_t                     y0;
+    uint32_t                     y1;
+    uint32_t                     y_in_lo;
+    uint32_t                     y_in_hi;
+    uint32_t                     p1_lo;
+    uint32_t                     p1_hi;
+    uint32_t                     s_band_start;
+    uint8_t                      std_knees;
+    uint8_t                      in_place;
+    uint8_t                      sharp;
+    uint8_t                      pad0;
+} ZfGrainSmpCtx;
+
+_Static_assert(sizeof(ZfGrainSmpCtx) <= 128U,
+               "ZfGrainSmpCtx must fit in V71R7_SMP_INLINE_CTX_BYTES");
+
+static ZF_STILL_SEC void zf_smp_strip_worker(void *arg, uint32_t s_begin, uint32_t s_end, unsigned worker_idx)
+{
+    if (worker_idx >= ZF_SMP_MAX_WORKERS) return;
+    const ZfGrainSmpCtx *ctx = (const ZfGrainSmpCtx *)arg;
+    ZfGrainSmpWs *ws = ctx->ws;
+    const z8_zf_grain_plane_job *job = &ws->job_copy;
+    ZfGrainWorkerRing *wr = &ws->w[worker_idx];
+    uint32_t w = job->width;
+    uint32_t r1 = ctx->r1;
+    uint32_t r2 = ctx->r2;
+    uint32_t r_tot = r1 + r2;
+    uint32_t y0 = ctx->y0;
+    uint32_t y1 = ctx->y1;
+
+    for (uint32_t s = s_begin; s < s_end; ++s) {
+        if (__atomic_load_n(&ws->cancel_flag, __ATOMIC_ACQUIRE) != 0U) return;
+        if (worker_idx == 0U && job->cancelled && job->cancelled(job->cancel_context)) {
+            __atomic_store_n(&ws->cancel_flag, 1U, __ATOMIC_RELEASE);
+            return;
+        }
+        uint32_t x0 = ws->strip_x0[s];
+        uint32_t x1 = ws->strip_x0[s + 1U];
+        uint32_t strip_w = x1 - x0;
+
+        uint32_t hx0 = (x0 > 0U) ? (x0 - r_tot) : 0U;
+        uint32_t hx1 = (x1 < w)  ? (x1 + r_tot) : w;
+        uint32_t p1_x0 = (x0 > 0U) ? (x0 - r2) : 0U;
+        uint32_t p1_x1 = (x1 < w)  ? (x1 + r2) : w;
+
+        uint32_t start_blk = hx0 >> 5;
+        uint32_t s_row = ctx->s_band_start;
+        for (uint32_t b = 0U; b < start_blk; ++b) {
+            s_row = xorshift32_step(s_row);
+        }
+
+        Stage2Ctx s2;
+        s2.job       = job;
+        s2.sh        = &ws->sh;
+        s2.wr        = wr;
+        s2.x_idx     = ws->sh.idx_lut + (hx0 % ZF_GRAIN_IDX_PERIOD);
+        s2.x0        = x0;
+        s2.strip_w   = strip_w;
+        s2.r1        = r1;
+        s2.r2        = r2;
+        s2.noisy_len = hx1 - hx0;
+        s2.p1_len    = p1_x1 - p1_x0;
+        s2.bit_off   = hx0 & 31U;
+        s2.off1      = ZF_GRAIN_ROW_PAD - (x0 - p1_x0);
+        s2.ring_base = ZF_GRAIN_ROW_PAD - (x0 - hx0);
+        s2.p2_base   = ZF_GRAIN_ROW_PAD - (x0 - p1_x0);
+        s2.p1_out_y  = ctx->p1_lo;
+        s2.p1_hi     = ctx->p1_hi;
+        s2.y_end     = y1;
+        s2.p2_out_y  = y0;
+        s2.pad_l     = (x0 == 0U) ? 1U : 0U;
+        s2.pad_r     = (x1 == w)  ? 1U : 0U;
+        s2.std_knees = ctx->std_knees;
+        s2.in_place  = ctx->in_place;
+        s2.sharp     = ctx->sharp;
+        s2.dirty     = 0U;
+
+        for (uint32_t y = ctx->y_in_lo; y < ctx->y_in_hi; ++y) {
+            if ((y & 63U) == 0U) {
+                if (__atomic_load_n(&ws->cancel_flag, __ATOMIC_ACQUIRE) != 0U) return;
+                if (worker_idx == 0U && job->cancelled && job->cancelled(job->cancel_context)) {
+                    __atomic_store_n(&ws->cancel_flag, 1U, __ATOMIC_RELEASE);
+                    return;
+                }
+            }
+
+            const uint8_t *in_ptr;
+            if (!ctx->in_place) {
+                in_ptr = job->src_y + (size_t)y * job->src_y_stride + hx0;
+            } else if (y < y0) {
+                in_ptr = ctx->h_top + (size_t)(y - ctx->y_in_lo) * Z8_ZF_GRAIN_MAX_WIDTH + hx0;
+            } else if (y >= y1) {
+                in_ptr = job->src_y + (size_t)y * job->src_y_stride + hx0;
+            } else {
+                const uint8_t *src_row = job->src_y + (size_t)y * job->src_y_stride;
+                uint8_t *base_in = wr->stage_in_u8 + ZF_GRAIN_ROW_PAD;
+                zf_grain_copy_u8_fast(base_in, src_row + x0, strip_w);
+                if (s > 0U) {
+                    copy_u8(base_in - r_tot, ws->v_halo[s - 1U][y - y0], r_tot);
+                }
+                if (s + 1U < ws->n_strips) {
+                    copy_u8(base_in + strip_w, ws->v_halo[s][y - y0] + r_tot, r_tot);
+                }
+                if (ctx->sharp) {
+                    zf_grain_copy_u8_fast(wr->src_y_ring[y % 5U], base_in, strip_w);
+                }
+                in_ptr = (s > 0U) ? (base_in - r_tot) : base_in;
+            }
+
+            (void)pump_strip_row(&s2, in_ptr, y, s_row);
+            s_row = gf2_mat_vec(ws->sh.row_seed_jump, s_row);
+        }
+        __atomic_fetch_add(&ws->strips_done, 1U, __ATOMIC_RELEASE);
+    }
+}
+
+static __attribute__((noinline)) ZF_STILL_SEC int run_blur_cascade_smp(
+    const z8_zf_grain_plane_job *job, ZfGrainSmpWs *ws,
+    uint32_t r1, uint32_t r2, uint32_t seed0, int std_knees, int in_place, int sharp)
+{
+    uint32_t w = job->width;
+    uint32_t h = job->height;
+    uint32_t r_tot = r1 + r2;
+
+    uint32_t n_strips = 0U;
+    uint32_t sx0 = 0U;
+    while (sx0 < w && n_strips < ZF_SMP_MAX_STRIPS) {
+        uint32_t rem = w - sx0;
+        uint32_t sw;
+        if (rem <= ZF_GRAIN_TILE_W) {
+            sw = rem;
+        } else if (rem < ZF_GRAIN_TILE_W + 32U) {
+            sw = rem - 32U;
+        } else {
+            sw = ZF_GRAIN_TILE_W;
+        }
+        ws->strip_x0[n_strips++] = sx0;
+        sx0 += sw;
+    }
+    ws->strip_x0[n_strips] = w;
+    ws->n_strips = n_strips;
+
+    uint32_t b32 = (w + 31U) >> 5;
+    build_xorshift_jump_matrix(b32, ws->sh.row_seed_jump, ws->sh.gf2_tmp_a, ws->sh.gf2_tmp_b);
+
+    (void)v71r7_smp_ensure_started();
+
+    uint32_t cur_seed_y = 0U;
+    uint32_t cur_seed = seed0;
+    uint32_t top_slot = 0U;
+    int any_dirty = 0;
+
+    ws->job_copy = *job;
+    __atomic_store_n(&ws->cancel_flag, 0U, __ATOMIC_RELAXED);
+
+    for (uint32_t y0 = 0U; y0 < h; ) {
+        if (job->cancelled && job->cancelled(job->cancel_context)) {
+            return any_dirty ? Z8_ZF_GRAIN_CANCELLED_DIRTY : Z8_ZF_GRAIN_CANCELLED;
+        }
+        uint32_t y1 = y0 + ZF_SMP_BAND_ROWS;
+        if (y1 >= h || (h - y1) < 32U) y1 = h;
+
+        uint32_t y_in_lo = (y0 > r_tot) ? (y0 - r_tot) : 0U;
+        uint32_t y_in_hi = (y1 + r_tot < h) ? (y1 + r_tot) : h;
+        uint32_t p1_lo = (y0 > r2) ? (y0 - r2) : 0U;
+        uint32_t p1_hi = (y1 + r2 < h) ? (y1 + r2) : h;
+
+        /* Advance PRNG seed incrementally to y_in_lo (only monotonic forward jumps!). */
+        while (cur_seed_y < y_in_lo) {
+            cur_seed = gf2_mat_vec(ws->sh.row_seed_jump, cur_seed);
+            cur_seed_y++;
+        }
+
+        uint32_t next_slot = top_slot ^ 1U;
+        if (in_place) {
+            if (y1 < h) {
+                for (uint32_t k = 0U; k < r_tot; ++k) {
+                    const uint8_t *sr = job->src_y + (size_t)(y1 - r_tot + k) * job->src_y_stride;
+                    zf_grain_copy_u8_fast(ws->h_buf[next_slot][k], sr, w);
+                }
+            }
+            uint32_t bh = y1 - y0;
+            uint32_t halo_w = 2U * r_tot;
+            for (uint32_t b = 0U; b + 1U < n_strips; ++b) {
+                uint32_t xb = ws->strip_x0[b + 1U] - r_tot;
+                for (uint32_t dy = 0U; dy < bh; ++dy) {
+                    const uint8_t *sr = job->src_y + (size_t)(y0 + dy) * job->src_y_stride + xb;
+                    copy_u8(ws->v_halo[b][dy], sr, halo_w);
+                }
+            }
+        }
+
+        ZfGrainSmpCtx sctx;
+        sctx.ws           = ws;
+        sctx.h_top        = &ws->h_buf[top_slot][0][0];
+        sctx.r1           = r1;
+        sctx.r2           = r2;
+        sctx.y0           = y0;
+        sctx.y1           = y1;
+        sctx.y_in_lo      = y_in_lo;
+        sctx.y_in_hi      = y_in_hi;
+        sctx.p1_lo        = p1_lo;
+        sctx.p1_hi        = p1_hi;
+        sctx.s_band_start = cur_seed;
+        sctx.std_knees    = (uint8_t)std_knees;
+        sctx.in_place     = (uint8_t)in_place;
+        sctx.sharp        = (uint8_t)sharp;
+        sctx.pad0         = 0U;
+
+        __atomic_store_n(&ws->strips_done, 0U, __ATOMIC_RELAXED);
+        int smp_rc = v71r7_smp_run_stripes_copy(ZF_SMP_OWNER_JPEG, n_strips, 1U,
+                                                zf_smp_strip_worker, &sctx, sizeof(sctx),
+                                                ZF_SMP_HB_JPEG);
+        if (smp_rc != 0) {
+            return Z8_ZF_GRAIN_HUNG_SMP;
+        }
+        any_dirty = 1;
+        if (__atomic_load_n(&ws->cancel_flag, __ATOMIC_ACQUIRE) != 0U ||
+            __atomic_load_n(&ws->strips_done, __ATOMIC_ACQUIRE) < n_strips ||
+            (job->cancelled && job->cancelled(job->cancel_context))) {
+            return Z8_ZF_GRAIN_CANCELLED_DIRTY;
+        }
+        top_slot = next_slot;
+        y0 = y1;
+    }
+    return Z8_ZF_GRAIN_OK;
+}
+#endif
 
 int z8_zf_grain_process_plane(const z8_zf_grain_plane_job *job,
                               void *workspace, size_t workspace_bytes)
@@ -741,7 +1066,7 @@ int z8_zf_grain_process_plane(const z8_zf_grain_plane_job *job,
     }
 
     ZfGrainScratch *sc = (ZfGrainScratch *)workspace;
-    prepare_scratch_tables(sc, map_a, &job->params);
+    prepare_scratch_tables(&sc->sh, map_a, &job->params);
 
     uint32_t seed0 = job->prng_seed ? job->prng_seed : Z8_ZF_GRAIN_DEFAULT_PRNG_SEED;
     int std_knees = (job->params.knee_lo == Z8_ZF_GRAIN_DEFAULT_KNEE_LO &&
@@ -754,6 +1079,25 @@ int z8_zf_grain_process_plane(const z8_zf_grain_plane_job *job,
     if (r1 == 0U && r2 == 0U) {
         return run_no_blur_pass(job, sc, seed0, std_knees, sharp);
     }
+#if defined(ZF_SMP_SUPPORTED)
+    if (
+#if ZF_SMP_WEAK
+        v71r7_smp_run_stripes_copy != 0 && v71r7_smp_ensure_started != 0 &&
+#endif
+        workspace_bytes >= sizeof(ZfGrainSmpWs) &&
+        job->width > ZF_GRAIN_TILE_W && job->height >= 64U &&
+        (uint64_t)job->width * (uint64_t)job->height >= UINT64_C(262144)) {
+        MemRange smp_ws_range;
+        if (make_range(workspace, sizeof(ZfGrainSmpWs), &smp_ws_range) &&
+            !ranges_overlap(src_range, smp_ws_range) &&
+            !ranges_overlap(dst_range, smp_ws_range) &&
+            !ranges_overlap(map_range, smp_ws_range) &&
+            !ranges_overlap(job_range, smp_ws_range)) {
+            return run_blur_cascade_smp(job, (ZfGrainSmpWs *)workspace,
+                                        r1, r2, seed0, std_knees, in_place, sharp);
+        }
+    }
+#endif
     return run_blur_cascade(job, sc, r1, r2, seed0, std_knees, in_place, sharp);
 }
 
