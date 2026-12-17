@@ -28,6 +28,7 @@ void filmsim_runtime_on_card_change(void);
  * - pool_resume(): clears suspend gate so next ui_poll() lazily restores arena. */
 uint32_t filmsim_runtime_pool_suspend(void);
 void     filmsim_runtime_pool_resume(void);
+void     filmsim_runtime_drain_boost_workers(int boost);
 
 /* Query active photo config; returns 1 and writes *out only if non-dormant. */
 int filmsim_runtime_photo_config(Z8FilmSimConfig *out, uint32_t *shot_seq_out);

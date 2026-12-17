@@ -441,21 +441,22 @@ V71R7_BANK2_COLD uint32_t v71r7_flight_format_crash(char *dst, uint32_t dst_byte
 
 /* ---- Card I/O Dispatch (Stock/Hardened 0x402DD4F8..A4C or Host Test Hooks) ---- */
 
-static int32_t io_card_open(const char *path, uint32_t flags, uint32_t mode)
+V71R7_BANK2_COLD static int32_t io_card_open(const char *path, uint32_t flags, uint32_t mode)
 {
+    int32_t fd = -1;
 #ifdef V71R7_HOST_TEST
     const V71r7FlightPriv *priv = flight_priv();
     if (priv->has_host_ops && priv->host_ops.card_open) {
-        return priv->host_ops.card_open(priv->host_ops.ctx, path, flags, mode);
+        fd = priv->host_ops.card_open(priv->host_ops.ctx, path, flags, mode);
     }
     (void)path;
     (void)flags;
     (void)mode;
-    return -1;
 #else
-    return FLIGHT_FN(Z8_ADDR_CARD_OPEN, int32_t (*)(const char *, uint32_t, uint32_t))(
+    fd = FLIGHT_FN(Z8_ADDR_CARD_OPEN, int32_t (*)(const char *, uint32_t, uint32_t))(
         path, flags, mode);
 #endif
+    return ((uint32_t)fd == UINT32_C(0x7FFF0000)) ? -1 : fd;
 }
 
 static uint32_t io_card_write(int32_t fd, const void *buf, uint32_t bytes, uint32_t *done)
@@ -528,7 +529,7 @@ static uint32_t io_card_rename(const char *from, const char *to)
 #endif
 }
 
-static int io_card_exists(const char *path)
+V71R7_BANK2_COLD static int io_card_exists(const char *path)
 {
     int32_t fd = io_card_open(path, 0u, 0u);
     if (fd < 0) {

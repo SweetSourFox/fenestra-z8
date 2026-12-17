@@ -697,11 +697,16 @@ int       v71r7_layer0_workspace_allocated(void);
 uint32_t *v71r7_layer0_cache_acquire(uint32_t *gen_out);
 uint32_t *v71r7_layer0_baked_acquire(uint32_t *gen_out);
 void      v71r7_layer0_cache_release(void);
+int       v71r7_layer0_urgent_drain_pending(void);
+int       v71r7_layer0_viewfinder_active(void);
 
 /* --- Native Photo Menu, Worker & LUT IPC (work/lut_menu/) --- */
 void v71r7_photo_menu_boot_once(void); /* Triggered cleanly from live_ui_system_dispatch(ev==19) */
 int  v71r7_photo_menu_resolve_text(uint32_t text_id, uint16_t *dst_utf16, uint32_t max_chars);
 void v71r7_photo_menu_on_card_change(void);
+void v71r7_photo_worker_set_render_prio(int low_prio);
+void v71r7_photo_worker_emergency_boost(void);
+void filmsim_runtime_drain_boost_workers(int boost);
 int  v71r7_lut_ipc_service_call(uint32_t op, const void *req, uint32_t req_bytes,
                                 void *resp, uint32_t *resp_bytes);
 

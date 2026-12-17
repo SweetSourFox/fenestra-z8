@@ -119,7 +119,7 @@ __attribute__((weak)) int filmsim_runtime_live_independent_active(void) { return
 __attribute__((weak)) int filmsim_runtime_xm6_still_in_flight(void) { return 0; }
 __attribute__((weak)) int filmsim_runtime_photo_active(void) { return 0; }
 
-/* Weak fallbacks for SMP helper telemetry when linked standalone without smp.c. */
+/* Weak fallbacks for SMP helper telemetry & photo_worker RTOS priority hooks when linked standalone. */
 __attribute__((weak)) uint32_t v71r7_smp_online_helpers(void) { return 0U; }
 __attribute__((weak)) void v71r7_smp_get_helper_sentinels(uint32_t out[3])
 {
@@ -129,6 +129,15 @@ __attribute__((weak)) void v71r7_smp_get_helper_sentinels(uint32_t out[3])
         out[2] = 0U;
     }
 }
+__attribute__((weak)) void v71r7_photo_worker_set_render_prio(int low_prio) { (void)low_prio; }
+__attribute__((weak)) void v71r7_photo_worker_emergency_boost(void) {}
+__attribute__((weak)) void filmsim_runtime_drain_boost_workers(int boost) { (void)boost; }
+
+#ifdef V71R7_HOST_TEST
+#define L0_FILMSIM_SEC
+#else
+#define L0_FILMSIM_SEC __attribute__((noinline, section(".filmsim.rtos")))
+#endif
 
 /* V71.7-r11 shared ABI with work/lut_core/lut_runtime.c (chunked 4 MiB direct LUT builder). */
 extern int v71r7_lut_build_direct_4mib_rows(uint32_t *table_4mib, uint32_t expected_gen,
@@ -1100,6 +1109,7 @@ static uint32_t observe_route(Layer0Ctx *s)
         }
         uint32_t next = ((prior & ~(uint32_t)ROUTE_MASK) + ROUTE_EPOCH) | index;
         if (atomic_compare_exchange_strong(&s->ticket, &prior, next)) {
+            __atomic_store_n(&s->evf_fast_streak, 0U, __ATOMIC_RELAXED);
             v71r7_flight_record(FX_Z8_FLIGHT_PREVIEW_ROUTE_SWITCH, l0_core_id(),
                                 prior & ROUTE_MASK, index, next);
             return next;
@@ -1620,7 +1630,7 @@ static void record_meta(Layer0Ctx *s, uint32_t route, uintptr_t p, uintptr_t rec
     uint64_t captured_ms = tick_ms(tick);
 
     RouteState *r = &s->route[index];
-    if (index == EVF && r->history_next > 0U) {
+    if (r->history_next > 0U) {
         const FrameMeta *prev_slot = &r->history[r->history_next & (HISTORY - 1U)];
         uint64_t prev_tick = atomic_load_explicit(&prev_slot->captured_tick, memory_order_relaxed);
         uint32_t src_dt = elapsed_us(prev_tick, tick);
@@ -2012,6 +2022,7 @@ static __attribute__((noinline)) void evf_reset_pacing(Layer0Ctx *s, uint32_t ti
     s->evf_probe_warmed = 0U;
     s->evf_live_indep = 0U;
     s->evf_pace_cfg_sig = 0U;
+    s->last_neon_frame_ms = 0U;
     if (ticket == NO_ROUTE) {
         __atomic_store_n(&s->evf_fast_streak, 0U, __ATOMIC_RELAXED);
         __atomic_store_n(&s->evf_pace_reserved, 0U, __ATOMIC_RELAXED);
@@ -2335,8 +2346,8 @@ static __attribute__((noinline)) int l0_pool_acquire(Layer0Ctx *s)
     return 0;
 }
 
-static __attribute__((noinline)) int copy_source_frame(Layer0Ctx *s, Stage *stage,
-                                                       const SourcePlanes *source)
+static __attribute__((noinline)) int copy_source_frame_body(Layer0Ctx *s, Stage *stage,
+                                                            const SourcePlanes *source)
 {
     uint32_t ticket = stage->ticket;
     unsigned index = ticket & ROUTE_MASK;
@@ -2450,6 +2461,16 @@ source_changed:
     return 0;
 }
 
+static __attribute__((noinline)) int copy_source_frame(Layer0Ctx *s, Stage *stage,
+                                                       const SourcePlanes *source)
+{
+    /* Hold CPU2 prio 30 across POOL_MUTEX acquisitions to prevent priority inversion. */
+    v71r7_photo_worker_set_render_prio(0);
+    int ok = copy_source_frame_body(s, stage, source);
+    v71r7_photo_worker_set_render_prio(1);
+    return ok;
+}
+
 static int has_free_bank(const Layer0Ctx *s)
 {
     for (unsigned i = 0U; i < BANKS; ++i) {
@@ -2467,7 +2488,10 @@ static Bank *output_bank(Layer0Ctx *s, uint32_t ticket)
             return &s->bank[i];
         }
     }
+    /* Hold CPU2 prio 30 while holding non-PI display_claim spinlock. */
+    v71r7_photo_worker_set_render_prio(0);
     if (!claim(&s->display_claim, 0U, 1U)) {
+        v71r7_photo_worker_set_render_prio(1);
         return NULL;
     }
     Bank *oldest = NULL;
@@ -2512,13 +2536,35 @@ static Bank *output_bank(Layer0Ctx *s, uint32_t ticket)
                         ? oldest
                         : NULL;
     atomic_store(&s->display_claim, 0U);
+    v71r7_photo_worker_set_render_prio(1);
     return claimed;
 }
+
+static inline int wstate_is_arm_halation(const V71r7WysiwygState *ws)
+{
+    return ws != NULL && ws->active != 0U &&
+           (ws->hdf_level & 0x0FU) != 0U &&
+           ((ws->hdf_level >> 4U) & 0x0FU) >= 3U;
+}
+
+/* Bounded 10 ms intra-frame cooperative RTOS slice + 30 fps / >= 8 ms post-frame idle floor
+ * for ARM-only Red Halation V6 (style >= 3 bypasses XM6 Core 0 and runs multi-stage NEON on
+ * CPU2+CPU1 prio 30). With <= 24-row S1 and <= 64-pair S3 sub-batches (~2-3.5 ms each), a
+ * 10 ms threshold guarantees <= 14 ms maximum uninterrupted prio-30 bursts, and checking only
+ * FX_Z8_LUT_HELPER_REAR avoids prio-30 vs prio-31 (FX_Z8_LUT_HELPER_JPEG) priority inversion.
+ * Enforcing >= 8 ms contiguous post-frame CPU2 idle keeps prio-30 duty cycle <= ~78-80% even on
+ * heavy frames, preventing backlog saturation of CVSTLV (prio 32) -> AFLENS (prio 36) -> WTDG (40). */
+#define ARM_HAL_COOP_SLICE_US     10000U
+#define ARM_HAL_FRAME_PERIOD_MS   33U
+#define ARM_HAL_AF120_PERIOD_MS   50U
+#define ARM_HAL_MIN_POST_IDLE_MS  8U
 
 typedef struct {
     Layer0Ctx *s;
     const Stage *stage;
     uint32_t abort_reason;
+    uint32_t coop_slice_us;
+    uint64_t *slice_start;
 } RenderCancelCtx;
 
 static int render_should_abort(RenderCancelCtx *c)
@@ -2551,7 +2597,20 @@ static int render_should_abort(RenderCancelCtx *c)
 
 static int render_cancelled_cb(void *opaque)
 {
-    return render_should_abort((RenderCancelCtx *)opaque);
+    RenderCancelCtx *c = (RenderCancelCtx *)opaque;
+    if (render_should_abort(c)) {
+        return 1;
+    }
+    if (c->slice_start != NULL && c->coop_slice_us != 0U &&
+        duration_us(*c->slice_start) >= c->coop_slice_us &&
+        (__atomic_load_n(&v71r7_io_gate()->state, __ATOMIC_RELAXED) & FX_Z8_LUT_HELPER_REAR) == 0U) {
+        if (!preview_delay(c->s, c->slice_start)) {
+            c->abort_reason = V71R7_L0_EMPTY;
+            return 1;
+        }
+        return render_should_abort(c);
+    }
+    return 0;
 }
 
 V71R7_BANK2_COLD static __attribute__((noinline))
@@ -3105,7 +3164,9 @@ int layer0_verify_lag0_respot(Layer0Ctx *s, const Stage *stage, const Geometry *
     if (!sp->valid || atomic_load_explicit(&s->metrics.source_lag, memory_order_relaxed) != 0U) {
         return 1;
     }
+    v71r7_photo_worker_set_render_prio(0);
     if (!l0_pool_acquire(s)) {
+        v71r7_photo_worker_set_render_prio(1);
         ++s->lag0_recycled_skips;
         return 1;
     }
@@ -3126,6 +3187,7 @@ int layer0_verify_lag0_respot(Layer0Ctx *s, const Stage *stage, const Geometry *
     }
     if (!current) {
         l0_pool_unlock();
+        v71r7_photo_worker_set_render_prio(1);
         ++s->lag0_recycled_skips;
         return 1;
     }
@@ -3140,6 +3202,7 @@ int layer0_verify_lag0_respot(Layer0Ctx *s, const Stage *stage, const Geometry *
     int bad_y = (l0_u64(raw_y + yl) != sp->y_lo_l || l0_u64(raw_y + yr) != sp->y_lo_r);
     int bad_uv = (l0_u64(raw_uv + uvl) != sp->uv_lo_l || l0_u64(raw_uv + uvr) != sp->uv_lo_r);
     l0_pool_unlock();
+    v71r7_photo_worker_set_render_prio(1);
     if (!bad_y && !bad_uv) {
         return 1;
     }
@@ -3180,7 +3243,7 @@ uint32_t layer0_finish_and_publish_bank(Layer0Ctx *s,
     const Geometry *g = &geometry[index];
     uint8_t *bank_y = (uint8_t *)bank->cpu_y;
     uint8_t *bank_uv = bank_y + g->private_uv_offset;
-    RenderCancelCtx cancel = {s, stage, V71R7_L0_OK};
+    RenderCancelCtx cancel = {s, stage, V71R7_L0_OK, 0U, NULL};
     uint32_t grain_us = 0U, clean_us = 0U;
 
     Xm6FusedState local_fused;
@@ -3389,11 +3452,16 @@ uint32_t layer0_finish_and_publish_bank(Layer0Ctx *s,
 static __attribute__((noinline))
 uint32_t layer0_render_bank(Layer0Ctx *s, const Stage *stage, const SourcePlanes *source,
                             Bank *bank, int lut_active, const V71r7WysiwygOps *wops, int has_wops,
-                            const V71r7WysiwygState *wstate)
+                            const V71r7WysiwygState *wstate, uint64_t *slice_start)
 {
     unsigned index = stage->ticket & ROUTE_MASK;
     const Geometry *g = &geometry[index];
-    RenderCancelCtx cancel = {s, stage, V71R7_L0_OK};
+    int arm_hal = wstate_is_arm_halation(wstate);
+    RenderCancelCtx cancel = {
+        s, stage, V71R7_L0_OK,
+        arm_hal ? ARM_HAL_COOP_SLICE_US : 0U,
+        slice_start
+    };
 
     if (render_should_abort(&cancel)) {
         return cancel.abort_reason;
@@ -3421,8 +3489,8 @@ uint32_t layer0_render_bank(Layer0Ctx *s, const Stage *stage, const SourcePlanes
     int live_reused = 0;
     uint64_t eff_captured_ms = stage->captured_ms;
     uint64_t eff_captured_tick = stage->captured_tick;
-    int prefer_reverse_feed = (!lut_active && wstate->active && wstate->hdf_level > 0U &&
-                               has_wops && wops->apply_hdf_nv12 != NULL);
+    int prefer_reverse_feed = (arm_hal || (!lut_active && wstate->active && wstate->hdf_level > 0U)) &&
+                              has_wops && wops->apply_hdf_nv12 != NULL;
     if (index == LCD && g->width == 1024U && (g->height == 682U || g->height == 680U) &&
         (lut_active || wstate->hdf_level > 0U) &&
         !prefer_reverse_feed &&
@@ -3509,6 +3577,9 @@ uint32_t layer0_render_bank(Layer0Ctx *s, const Stage *stage, const SourcePlanes
         if (hrc != V71R7_L0_OK) {
             return hrc;
         }
+        if (render_cancelled_cb(&cancel)) {
+            return cancel.abort_reason;
+        }
     }
 
     /* Stage 0: .cube 3D LUT via fast 4 MiB tagged cache (full frame 0..height). */
@@ -3518,6 +3589,9 @@ uint32_t layer0_render_bank(Layer0Ctx *s, const Stage *stage, const SourcePlanes
                                            &stages_applied, &lut_us);
         if (lrc != V71R7_L0_OK) {
             return lrc;
+        }
+        if (arm_hal && render_cancelled_cb(&cancel)) {
+            return cancel.abort_reason;
         }
     } else {
         int copy_smp = (!live_reused && neon_allowed && stage->copy_mode != 1U &&
@@ -3600,7 +3674,7 @@ uint32_t drain_pending_xm6(Layer0Ctx *s, PendingXm6Frame *pend, FxZ8LutIoGate *g
     if (hrc == -2) {
         rc = REAR_HUNG_DMA;
     } else if (hrc < 0) {
-        RenderCancelCtx cancel = {s, &pend->stage, V71R7_L0_OK};
+        RenderCancelCtx cancel = {s, &pend->stage, V71R7_L0_OK, 0U, NULL};
         (void)render_should_abort(&cancel);
         rc = (cancel.abort_reason != V71R7_L0_OK) ? cancel.abort_reason : V71R7_L0_STALE;
     } else if (hrc == 0) {
@@ -3618,7 +3692,7 @@ uint32_t drain_pending_xm6(Layer0Ctx *s, PendingXm6Frame *pend, FxZ8LutIoGate *g
         /* hrc == 1: XM6 unavailable/fallback -> run synchronous ARM HDF (or skip cleanly if
          * still_grade != 0 in XM6 AUTO mode so EVF avoids a ~20 ms ARM NEON hitch). */
         pend->fused.applied = 0U;
-        RenderCancelCtx cancel = {s, &pend->stage, V71R7_L0_OK};
+        RenderCancelCtx cancel = {s, &pend->stage, V71R7_L0_OK, 0U, NULL};
         rc = layer0_run_hdf_sync(s, &cancel, bank, bank_y, bank_uv, g, ticket,
                                  wops, has_wops, wstate, 0 /* ARM fallback */,
                                  1 /* xm6_already_attempted */,
@@ -3900,7 +3974,8 @@ static __attribute__((noinline)) uint32_t make_frame(Layer0Ctx *s, int lut_activ
     uint64_t slice_start = entered;
     uint32_t ticket = observe_route(s);
     unsigned index = ticket & ROUTE_MASK;
-    if (index == EVF && s->evf_slice_start) {
+    int arm_hal = wstate_is_arm_halation(wstate);
+    if ((index == EVF || arm_hal) && s->evf_slice_start) {
         slice_start = s->evf_slice_start;
     }
     s->evf_slice_start = 0U;
@@ -3911,16 +3986,17 @@ static __attribute__((noinline)) uint32_t make_frame(Layer0Ctx *s, int lut_activ
             evf_reset_pacing(s, NO_ROUTE);
         }
     } else {
+        /* Full 3-bit hdf_style (0..7) so style=4 (Aura) never aliases style=0 (Standard). */
         uint32_t cfg_sig = UINT32_C(0x80000000) |
-                           ((uint32_t)((wstate->hdf_level >> 4U) & 3U) << 29) |
-                           ((uint32_t)(lut_active != 0) << 28) |
-                           ((uint32_t)(wstate->active != 0U) << 27) |
-                           ((uint32_t)((wstate->hdf_level >> 6U) & 1U) << 26) |
-                           ((uint32_t)(wstate->hdf_level & 3U) << 24) |
-                           ((uint32_t)(wstate->zf_intensity & 15U) << 20) |
-                           ((uint32_t)(wstate->xm6_mode & 3U) << 18) |
-                           ((uint32_t)(wstate->monochrome & 1U) << 17) |
-                           (wstate->cfg_version & 0x1FFFFU);
+                           ((uint32_t)((wstate->hdf_level >> 4U) & 7U) << 28) |
+                           ((uint32_t)(lut_active != 0) << 27) |
+                           ((uint32_t)(wstate->active != 0U) << 26) |
+                           ((uint32_t)((wstate->hdf_level >> 7U) & 1U) << 25) |
+                           ((uint32_t)(wstate->hdf_level & 3U) << 23) |
+                           ((uint32_t)(wstate->zf_intensity & 15U) << 19) |
+                           ((uint32_t)(wstate->xm6_mode & 3U) << 17) |
+                           ((uint32_t)(wstate->monochrome & 1U) << 16) |
+                           (wstate->cfg_version & 0xFFFFU);
         if (s->evf_pace_ticket != ticket ||
             (s->evf_pace_cfg_sig != 0U && s->evf_pace_cfg_sig != cfg_sig)) {
             evf_reset_pacing(s, ticket);
@@ -3943,6 +4019,10 @@ static __attribute__((noinline)) uint32_t make_frame(Layer0Ctx *s, int lut_activ
     if (rc != V71R7_L0_OK) {
         return rc;
     }
+
+    /* Enter CPU2 tskpri = 42 (TCB prio = 41 > WTDG_C3 40) for pure pixel rendering & inter-frame waits
+     * (yields cleanly to CVSTLV/SUBSEL 32, AFLENS 36, and WTDG_C3 40 where zero stock tasks exist). */
+    v71r7_photo_worker_set_render_prio(1);
 
     RouteState *r = &s->route[index];
     const Geometry *g = &geometry[index];
@@ -4004,6 +4084,7 @@ static __attribute__((noinline)) uint32_t make_frame(Layer0Ctx *s, int lut_activ
         /* FIX #4: Instant i-menu config perception (< 17 ms) when no XM6 frame is in-flight;
          * reset EVF pacing immediately so toggling LUT/HDF/Grain exits backed-off 30 mode! */
         if (!pend.active && layer0_config_changed(s, lut_active, wops, has_wops, wstate)) {
+            s->last_neon_frame_ms = 0U;
             if (index == EVF) {
                 evf_reset_pacing(s, ticket);
             }
@@ -4018,7 +4099,7 @@ static __attribute__((noinline)) uint32_t make_frame(Layer0Ctx *s, int lut_activ
          * allow full 60 fps + 30 fps Live (54% total XM6); only throttle 60 Hz EVF when
          * heavy 3D LUT is also active (or let delivery pacing step down automatically). */
         int live_indep = live_indep_raw && (lut_active || evf_is_120hz(s));
-        evf_eval_delivery_pacing(s, r, index, live_indep, still_grade, now);
+        evf_eval_delivery_pacing(s, r, index, live_indep, still_grade || arm_hal, now);
         uint64_t head = atomic_load_explicit(&r->history_head, memory_order_acquire);
         uint32_t lag = atomic_load(&s->metrics.source_lag);
         if (head != last_seen_head) {
@@ -4049,7 +4130,8 @@ static __attribute__((noinline)) uint32_t make_frame(Layer0Ctx *s, int lut_activ
             if (now >= last_activity_ms && (now - last_activity_ms) >= STEP_IDLE_MS) {
                 break;
             }
-            if (evf_neon && s->evf_pace_30 != 1U && !wait_src_yielded && !live_indep && !photo_active) {
+            if (evf_neon && s->evf_pace_30 != 1U && !wait_src_yielded && !live_indep &&
+                !photo_active && !arm_hal) {
                 int wake = evf_fast_yield_source(s, r, lag, slice_start);
                 if (wake < 0) {
                     break;
@@ -4075,8 +4157,11 @@ static __attribute__((noinline)) uint32_t make_frame(Layer0Ctx *s, int lut_activ
             }
             continue;
         }
-        if (index == LCD && neon && now >= s->last_neon_frame_ms &&
-            (now - s->last_neon_frame_ms) < LCD_NEON_FRAME_INTERVAL_MS) {
+        uint32_t arm_hal_lcd_period = evf_src_is_120hz(s) ? ARM_HAL_AF120_PERIOD_MS : ARM_HAL_FRAME_PERIOD_MS;
+        uint32_t lcd_min_gap = arm_hal ? arm_hal_lcd_period : LCD_NEON_FRAME_INTERVAL_MS;
+        if (index == LCD && neon && s->last_neon_frame_ms != 0U &&
+            now >= s->last_neon_frame_ms &&
+            (now - s->last_neon_frame_ms) < lcd_min_gap) {
             if (!preview_delay(s, &slice_start)) {
                 break;
             }
@@ -4092,7 +4177,12 @@ static __attribute__((noinline)) uint32_t make_frame(Layer0Ctx *s, int lut_activ
          *   zero wasted double-grading per VSync, zero 5-bank wait_no_bank starvation!). */
         uint32_t need_vsync = 0U;
         if (evf_neon) {
-            if (live_indep || s->evf_pace_30 == 1U || photo_active) {
+            if (arm_hal) {
+                /* True 30.00 fps EVF lock on BOTH 120 Hz EVF (4 * 8.33 ms = 33.33 ms)
+                 * and 60 Hz EVF (2 * 16.67 ms = 33.33 ms), stepping down adaptively to
+                 * 20.00 fps (3 * 16.67 ms = 50.00 ms) during 120 Hz high-speed ISP AF readout. */
+                need_vsync = evf_is_120hz(s) ? 4U : (evf_src_is_120hz(s) ? 3U : 2U);
+            } else if (live_indep || s->evf_pace_30 == 1U || photo_active) {
                 need_vsync = 2U;
             } else if (evf_src_is_120hz(s) && !evf_is_120hz(s)) {
                 need_vsync = 1U;
@@ -4149,6 +4239,14 @@ static __attribute__((noinline)) uint32_t make_frame(Layer0Ctx *s, int lut_activ
                     continue;
                 }
             }
+        }
+        if (evf_neon && arm_hal && s->last_neon_frame_ms != 0U &&
+            now >= s->last_neon_frame_ms &&
+            (now - s->last_neon_frame_ms) < ARM_HAL_MIN_POST_IDLE_MS) {
+            if (!preview_delay(s, &slice_start)) {
+                break;
+            }
+            continue;
         }
 
         Bank *bank = output_bank(s, ticket);
@@ -4215,7 +4313,8 @@ static __attribute__((noinline)) uint32_t make_frame(Layer0Ctx *s, int lut_activ
 
         if (!evf_async_capable) {
             /* Synchronous path (LCD, or EVF without async XM6 HDF). */
-            rc = layer0_render_bank(s, &snapshot, &source, bank, lut_active, wops, has_wops, wstate);
+            rc = layer0_render_bank(s, &snapshot, &source, bank, lut_active,
+                                    wops, has_wops, wstate, &slice_start);
             v71r7_heartbeat_enter(FX_Z8_HB_REAR_STEP, FX_Z8_STAGE_WORKER_STEP, 0U, ticket);
             fx_z8_lut_io_drop(gate);
             next_io_held = 0;
@@ -4246,16 +4345,28 @@ static __attribute__((noinline)) uint32_t make_frame(Layer0Ctx *s, int lut_activ
             }
 
             uint32_t frame_us_now = duration_us(frame_start);
-            if (index == LCD && neon) {
-                s->last_neon_frame_ms = now;
-            } else if (index == EVF) {
-                evf_record_paced_frame(s, evf_start_vsync, frame_us_now);
-            }
-            timed(&s->metrics.frame_us, &s->metrics.max_frame_us, frame_us_now);
             ++graded;
             last_activity_ms = now_ms();
-            int arm_capture = (fx_z8_lut_frame_count(gate) != 0U) || photo_active;
-            if (!(!arm_capture ? preview_checkpoint(s, &slice_start)
+            if (index == LCD && neon) {
+                if (arm_hal) {
+                    uint64_t end_ms = (last_activity_ms != UINT64_MAX) ? last_activity_ms : now;
+                    uint64_t span = (evf_src_is_120hz(s) ? ARM_HAL_AF120_PERIOD_MS : ARM_HAL_FRAME_PERIOD_MS)
+                                    - ARM_HAL_MIN_POST_IDLE_MS;
+                    uint64_t anchor = (end_ms > now + span) ? (end_ms - span) : now;
+                    s->last_neon_frame_ms = anchor ? anchor : 1U;
+                } else {
+                    s->last_neon_frame_ms = now ? now : 1U;
+                }
+            } else if (index == EVF) {
+                evf_record_paced_frame(s, evf_start_vsync, frame_us_now);
+                if (arm_hal) {
+                    uint64_t end_ms = (last_activity_ms != UINT64_MAX) ? last_activity_ms : now;
+                    s->last_neon_frame_ms = end_ms ? end_ms : 1U;
+                }
+            }
+            timed(&s->metrics.frame_us, &s->metrics.max_frame_us, frame_us_now);
+            int force_yield = (fx_z8_lut_frame_count(gate) != 0U) || photo_active || arm_hal;
+            if (!(!force_yield ? preview_checkpoint(s, &slice_start)
                                : preview_delay(s, &slice_start))) {
                 break;
             }
@@ -4274,7 +4385,7 @@ static __attribute__((noinline)) uint32_t make_frame(Layer0Ctx *s, int lut_activ
         uint8_t *bank_uv = bank_y + g->private_uv_offset;
         Stage direct_stage = snapshot;
         direct_stage.cpu = bank_y;
-        RenderCancelCtx cancel = {s, &direct_stage, V71R7_L0_OK};
+        RenderCancelCtx cancel = {s, &direct_stage, V71R7_L0_OK, 0U, NULL};
         uint32_t stages_applied = 0U;
         uint32_t lut_us = 0U;
         uint32_t want_lut_gen = 0U;
@@ -4553,13 +4664,15 @@ static __attribute__((noinline)) uint32_t make_frame(Layer0Ctx *s, int lut_activ
         }
     }
 
+    v71r7_photo_worker_set_render_prio(0);
+
     if (rc != V71R7_L0_OK && rc != V71R7_L0_EMPTY) {
         return rc;
     }
     int live = armed(s) && visible(index) && atomic_load(&s->ticket) == ticket;
     if (neon && graded && (turn_expired || graded == turn_frames) && live &&
         update_enabled(index) && atomic_load(&s->layout_ticket) == ticket && !is_still_capturing(s)) {
-        if (evf_neon) {
+        if (evf_neon || arm_hal) {
             s->evf_slice_start = slice_start;
         }
         return REAR_STREAMING;
@@ -4690,15 +4803,27 @@ void v71r7_layer0_cache_invalidate_before_swap(void)
     atomic_store_explicit(&s->cache_ready_gen, 0U, memory_order_seq_cst);
     atomic_store_explicit(&s->baked_ready_gen, 0U, memory_order_seq_cst);
     atomic_store_explicit(&s->cache_invalidate_req, 1U, memory_order_seq_cst);
+    v71r7_photo_worker_emergency_boost();
     /* Wait briefly for any active cache reader (Live or Layer 0) to leave before
-     * LutCoreCtx->generation advances, eliminating concurrent 4 MiB memset races. */
+     * LutCoreCtx->generation advances, eliminating concurrent 4 MiB memset races.
+     * Boost demoted FilmSim workers (42/43 -> 30) and re-boost photo_worker on contention
+     * so CVSTLV(32)/AFLENS(36) preemption cannot starve a reader past the 50 ms bound. */
+    int fs_boosted = 0;
     for (unsigned i = 0U; i < 50U; ++i) {
         if (atomic_load_explicit(&s->cache_readers, memory_order_seq_cst) == 0U) {
             break;
         }
+        if (!fs_boosted) {
+            filmsim_runtime_drain_boost_workers(1);
+            fs_boosted = 1;
+        }
+        v71r7_photo_worker_emergency_boost();
         if (SLEEP_MS(1U) != 0) {
             break;
         }
+    }
+    if (fs_boosted) {
+        filmsim_runtime_drain_boost_workers(0);
     }
 }
 
@@ -4743,17 +4868,19 @@ int v71r7_layer0_pool_suspend(void)
     }
     Layer0Ctx *s = layer0_ctx_get();
     if (!s) {
+        v71r7_photo_worker_emergency_boost();
         if (!prev_flag) {
             v71r7_flight_record(FX_Z8_FLIGHT_POOL_SUSPEND, l0_core_id(), 0U, 0U, 0U);
         }
         return 0;
     }
 
-    uint32_t prev_ctx = atomic_exchange_explicit(&s->pool_suspended, 1U, memory_order_acq_rel);
+    uint32_t prev_ctx = atomic_exchange_explicit(&s->pool_suspended, 1U, memory_order_seq_cst);
     atomic_store_explicit(&s->cache_ready_gen, 0U, memory_order_seq_cst);
     atomic_store_explicit(&s->baked_ready_gen, 0U, memory_order_seq_cst);
     atomic_store(&s->metrics.display_ready, 0U);
     atomic_store(&s->metrics.enabled, 0U);
+    v71r7_photo_worker_emergency_boost();
 
     uint32_t mask_before = atomic_load(&s->metrics.active_banks_mask);
     uint32_t ws_before = atomic_load(&s->metrics.surface_bytes);
@@ -4804,7 +4931,11 @@ int v71r7_layer0_pool_suspend(void)
                 }
             }
         }
-        if (expired || SLEEP_MS(1U)) {
+        if (expired) {
+            break;
+        }
+        v71r7_photo_worker_emergency_boost();
+        if (SLEEP_MS(1U)) {
             break;
         }
     }
@@ -4853,14 +4984,16 @@ V71R7_BANK2_COLD void v71r7_layer0_power_off_sync(void)
 
     Layer0Ctx *s = layer0_ctx_get();
     if (!s) {
+        v71r7_photo_worker_emergency_boost();
         v71r7_flight_record(FX_Z8_FLIGHT_PREVIEW_POWER_OFF, l0_core_id(),
                             POWER_OFF_SYNC, 0U, fx_z8_lut_frame_count(gate));
         return;
     }
 
-    atomic_store(&s->power_closing, 1U);
+    atomic_store_explicit(&s->power_closing, 1U, memory_order_seq_cst);
     atomic_store(&s->metrics.display_ready, 0U);
     atomic_store(&s->metrics.enabled, 0U);
+    v71r7_photo_worker_emergency_boost();
     atomic_fetch_add(&s->power.off_calls, 1U);
     uint32_t mask = atomic_load(&s->metrics.active_banks_mask);
     atomic_store(&s->power.before_mask, mask);
@@ -4883,8 +5016,11 @@ V71R7_BANK2_COLD void v71r7_layer0_power_off_sync(void)
         uint64_t now = now_ms();
         if (entered == UINT64_MAX || now == UINT64_MAX || now < entered ||
             (now - entered) >= POWER_DRAIN_MS ||
-            (!io_pending() && (!any_update_enabled() || atomic_load(&s->metrics.quarantined))) ||
-            SLEEP_MS(1U)) {
+            (!io_pending() && (!any_update_enabled() || atomic_load(&s->metrics.quarantined)))) {
+            break;
+        }
+        v71r7_photo_worker_emergency_boost();
+        if (SLEEP_MS(1U)) {
             break;
         }
         drained = display_drained(s);
@@ -4895,6 +5031,7 @@ V71R7_BANK2_COLD void v71r7_layer0_power_off_sync(void)
         uint64_t grace = l0_ticks();
         for (unsigned i = 0U; i < POWER_FRAME_DRAIN_MS &&
              (__atomic_load_n(&gate->state, __ATOMIC_ACQUIRE) & FX_Z8_LUT_IO_FRAME); ++i) {
+            v71r7_photo_worker_emergency_boost();
             if (duration_us(grace) >= 1000U * POWER_FRAME_DRAIN_MS || SLEEP_MS(1U)) {
                 break;
             }
@@ -4972,12 +5109,14 @@ V71R7_BANK2_COLD void v71r7_layer0_lifecycle_stop(void)
     fx_z8_lut_io_close(v71r7_io_gate(), 1); /* Sets FX_Z8_LUT_IO_STOPPED bit 31 permanently */
     Layer0Ctx *s = layer0_ctx_get();
     if (!s) {
+        v71r7_photo_worker_emergency_boost();
         return;
     }
     atomic_store(&s->stop_lifecycle, 1U);
     atomic_store(&s->metrics.online, 0U);
     atomic_store(&s->metrics.enabled, 0U);
     atomic_store(&s->metrics.display_ready, 0U);
+    v71r7_photo_worker_emergency_boost();
     if (claim(&s->busy, 0U, 1U)) {
         (void)retire_workspace_locked(s, 1, 0);
         atomic_store(&s->busy, 0U);
@@ -5121,6 +5260,50 @@ uint32_t v71r7_layer0_is_presented(void)
     int32_t current = atomic_load(hw_current(s, index));
     return (current >= 0 && atomic_load(&s->bank[current].ticket) == ticket &&
             atomic_load(&s->metrics.last_presented_generation) != 0U) ? 1U : 0U;
+}
+
+L0_FILMSIM_SEC int v71r7_layer0_urgent_drain_pending(void)
+{
+    atomic_thread_fence(memory_order_seq_cst);
+    if (fx_z8_lut_io_epoch(v71r7_io_gate()) == 0U) {
+        return 1;
+    }
+    const Layer0Ctx *s = layer0_ctx_get();
+    if (!s) {
+        const V71r7DramAnchor *anc = v71r7_anchor();
+        return (__atomic_load_n(&anc->magic, __ATOMIC_ACQUIRE) == V71R7_ANCHOR_MAGIC &&
+                (__atomic_load_n(&anc->flags, __ATOMIC_ACQUIRE) & V71R7_ANCHOR_FLAG_POOL_SUSPENDED) != 0U)
+                   ? 1 : 0;
+    }
+    if (anchor_pool_suspended(s) ||
+        atomic_load_explicit(&s->power_closing, memory_order_acquire) != 0U ||
+        atomic_load_explicit(&s->stop_lifecycle, memory_order_acquire) != 0U ||
+        (atomic_load_explicit(&s->cache_invalidate_req, memory_order_acquire) != 0U &&
+         atomic_load_explicit(&s->cache_readers, memory_order_acquire) != 0U) ||
+        is_still_capturing(s)) {
+        return 1;
+    }
+    return 0;
+}
+
+L0_FILMSIM_SEC int v71r7_layer0_viewfinder_active(void)
+{
+    const Layer0Ctx *s = layer0_ctx_get();
+    if (!s || !armed(s) ||
+        atomic_load_explicit(&s->metrics.quarantined, memory_order_acquire) != 0U ||
+        atomic_load_explicit(&s->metrics.mode_ok, memory_order_acquire) == 0U ||
+        (atomic_load_explicit(&s->layout_ticket, memory_order_acquire) & ROUTE_MASK) >= NO_ROUTE ||
+        !photo_workspace_is_allocated(&s->pool) ||
+        is_still_capturing(s)) {
+        return 0;
+    }
+    uint32_t grades = atomic_load_explicit(&s->metrics.grades, memory_order_acquire);
+    if (grades == 0U) {
+        return 1;
+    }
+    uint64_t now = now_ms();
+    uint64_t last_g = atomic_load_explicit(&s->metrics.last_graded_ms, memory_order_acquire);
+    return (now == UINT64_MAX || (now >= last_g && (now - last_g) < 1200U)) ? 1 : 0;
 }
 
 uint32_t v71r7_layer0_set_display_mode(uint32_t mode)

@@ -112,6 +112,34 @@ static inline void rt_layer0_notify_wysiwyg(int hdf, int grain, uint32_t ver)
 #endif
 }
 
+static inline int rt_preview_lut_is_active(void)
+{
+#if FS_HAS_V71R7
+    return v71r7_lut_is_active_for(V71R7_LUT_STAGE_PREVIEW, 0, 0);
+#else
+    return 0;
+#endif
+}
+
+#ifdef FILMSIM_HOST_TEST
+#ifdef FILMSIM_HOST_TEST_MOCK_VIEWFINDER
+int filmsim_host_test_layer0_viewfinder_active(void);
+#else
+__attribute__((weak)) int filmsim_host_test_layer0_viewfinder_active(void) { return 0; }
+#endif
+#endif
+
+static inline int rt_layer0_viewfinder_active(void)
+{
+#if FS_HAS_V71R7
+    return v71r7_layer0_viewfinder_active();
+#elif defined(FILMSIM_HOST_TEST)
+    return filmsim_host_test_layer0_viewfinder_active();
+#else
+    return 0;
+#endif
+}
+
 static inline void rt_layer0_mark_pool_suspended(void)
 {
 #if FS_HAS_V71R7
@@ -119,6 +147,7 @@ static inline void rt_layer0_mark_pool_suspended(void)
     if (__atomic_load_n(&anc->magic, __ATOMIC_ACQUIRE) == V71R7_ANCHOR_MAGIC) {
         __atomic_fetch_or(&anc->flags, V71R7_ANCHOR_FLAG_POOL_SUSPENDED, __ATOMIC_ACQ_REL);
     }
+    v71r7_photo_worker_emergency_boost();
 #endif
 }
 
@@ -174,6 +203,50 @@ extern int live_runtime_post_roll_active(void);
 #define FS_ADDR_STOCK_ROOTS   UINT64_C(0xa032b50c8)
 #define FS_ADDR_ALLOC         UINT64_C(0x40d2c408)
 #define FS_ADDR_FREE          UINT64_C(0x40d2c448)
+#define FS_ADDR_CHG_PRI       UINT64_C(0x401861b0)
+
+#define FILMSIM_DRAIN_BOOST_PRIO   30u
+#define FILMSIM_LIVE_WORKER_PRIO   42u /* TCB prio=41 (>40): strictly below CVSTLV(32), AFLENS(36) & WTDG_C3(40) */
+#define FILMSIM_PHOTO_WORKER_PRIO  43u /* TCB prio=42 (>40): strictly below LiveView & WTDG_C3(40) */
+
+#ifdef FILMSIM_HOST_TEST
+#ifdef FILMSIM_HOST_TEST_MOCK_CHG_PRI
+void filmsim_host_on_chg_pri(int32_t tid, uint32_t prio);
+#else
+__attribute__((weak)) void filmsim_host_on_chg_pri(int32_t tid, uint32_t prio)
+{
+    (void)tid;
+    (void)prio;
+}
+#endif
+#endif
+
+static inline void fs_rtos_chg_pri_safe(int32_t tid, uint32_t prio)
+{
+#ifdef FILMSIM_HOST_TEST
+    if (tid >= 1) {
+        filmsim_host_on_chg_pri(tid, prio);
+    }
+#else
+    if (tid < 1) {
+        return;
+    }
+    uint64_t daif = 0u;
+    uintptr_t tp = 0u;
+    __asm__ volatile("mrs %0, daif\n\tmrs %1, tpidr_el1" : "=r"(daif), "=r"(tp));
+    if ((daif & 0x80u) != 0u) {
+        return;
+    }
+    if (tp < UINT64_C(0xa00000000) || tp >= UINT64_C(0xa40000000) || (tp & 7u) != 0u) {
+        return;
+    }
+    const volatile uint32_t *pcb = (const volatile uint32_t *)tp;
+    if (*(const volatile uint64_t *)tp == 0u || pcb[0x50u / 4u] != 0u) {
+        return;
+    }
+    (void)FN(FS_ADDR_CHG_PRI, int32_t (*)(int32_t, uint32_t))(tid, prio);
+#endif
+}
 
 #define FS_CARD_SLOT_MAGIC (*(volatile uint32_t *)(uintptr_t)UINT64_C(0xa1171b000))
 #define FS_CARD_SLOT_DRIVE (*(volatile uint32_t *)(uintptr_t)UINT64_C(0xa1171b004))
@@ -1473,12 +1546,20 @@ static int filmsim_live_cancelled(void *opaque)
         atomic_load_explicit(&ctx->asset_closing, memory_order_acquire) != 0u) {
         return 1;
     }
-    /* V71.3: 30 ms cooperative time-slice yield on CPU2 (keeps >= 33 Hz service for
-     * WTDG_C3(40) / AFLENS(36) while avoiding mid-frame dly_tsk(0) on 25-29 ms frames). */
-    if ((++ctx->lv_polls & 15u) == 0u) {
+    /* 10 ms cooperative RTOS sleep on CPU2 between Rear SMP sub-batches (FS_SLEEP_MS(1u) =
+     * dly_tsk(1), NOT dly_tsk(0) rot_rdq which never yields to prio 32..40 CVSTLV / AFLENS / WTDG!).
+     * Only check FX_Z8_LUT_HELPER_REAR so concurrent prio-31 Still JPEG (FX_Z8_LUT_HELPER_JPEG)
+     * never causes priority inversion by suppressing prio-30 LiveView yields. */
+    ++ctx->lv_polls;
+#if FS_HAS_V71R7
+    int smp_busy = (__atomic_load_n(&v71r7_io_gate()->state, __ATOMIC_RELAXED) & FX_Z8_LUT_HELPER_REAR) != 0u;
+#else
+    int smp_busy = 0;
+#endif
+    if (!smp_busy) {
         uint64_t now = z8_fs_plat_time_us();
-        if (now < ctx->lv_slice_start_us || now - ctx->lv_slice_start_us >= FS_LIVE_SLICE_US) {
-            la_native_yield();
+        if (now < ctx->lv_slice_start_us || now - ctx->lv_slice_start_us >= 10000U) {
+            FS_SLEEP_MS(1u);
             ctx->lv_slice_start_us = z8_fs_plat_time_us();
         }
     }
@@ -1706,8 +1787,51 @@ static int filmsim_live_worker_step(struct filmsim_runtime_context *ctx)
     uint32_t stages = 0u;
     int rc = Z8_FS_BYPASS;
     int hung_dma = 0;
+    int ran_arm_hdf = 0;
     uint32_t applied_lut_gen = 0u;
     int lcd_share_ok = 1;
+    int need_hdf = want_fs_live && z8_filmsim_cfg_needs_hdf(&cfg);
+    int arm_hal = need_hdf && cfg.hdf_style >= Z8_HDF_STYLE_HALATION_RED;
+    if (arm_hal && cfg.wysiwyg_preview == Z8_WYSIWYG_ON &&
+        (rt_preview_lut_is_active() == want_lut) &&
+        (filmsim_runtime_live_layer0_feed_active() || rt_layer0_viewfinder_active())) {
+        /* Layer 0 viewfinder owns Red Halation V6 rendering & reverse-feeds Live Photo;
+         * drop any stale raw submission instead of running a duplicate CPU2 pass! */
+        filmsim_tb_finish_grading(ctx, uslot, 0);
+        filmsim_reader_leave(ctx);
+        atomic_fetch_add_explicit(&ctx->live_skipped, 1u, memory_order_relaxed);
+        return 1;
+    }
+
+    /* Pre-LUT Red Halation (style >= 3): runs optically BEFORE .cube 3D LUT on ARM NEON,
+     * matching Layer 0 WYSIWYG and 45.7 MP Still JPEG while skipping guaranteed XM6 miss. */
+    if (arm_hal && want_lut) {
+        if (rt_neon_allowed()) {
+            uint32_t hstages = 0u;
+            ran_arm_hdf = 1;
+            int hrc = z8_filmsim_apply_live_nv12(y_ptr, w, c_ptr, w, w, h,
+                                                 FILMSIM_LIVE_GRAIN_SEED, &cfg,
+                                                 ws, FS_ARENA_LWS_SIZE,
+                                                 filmsim_live_cancelled, ctx, &hstages);
+            if (hrc == Z8_FS_OK) {
+                rc = Z8_FS_OK;
+                stages |= hstages;
+            } else if (hrc == Z8_FS_HUNG_SMP) {
+                hung_dma = 1;
+                rc = Z8_FS_CANCELLED_DIRTY;
+                lcd_share_ok = 0;
+            } else {
+                rc = hrc;
+                lcd_share_ok = 0;
+            }
+        }
+        need_hdf = 0;
+    }
+
+    if (arm_hal && ran_arm_hdf && rc == Z8_FS_OK && filmsim_live_cancelled(ctx)) {
+        rc = Z8_FS_CANCELLED_DIRTY;
+        lcd_share_ok = 0;
+    }
 
     /* V71.7-r4 Stage 0: Apply active .cube LUT (borrowing Layer 0's 4 MiB cache).
      * Pass use_smp=2 (try-SMP without clobbering Layer 0's FX_Z8_HB_REAR_STEP heartbeat)
@@ -1715,7 +1839,7 @@ static int filmsim_live_worker_step(struct filmsim_runtime_context *ctx)
      * cuts CPU2 Live LUT load ~50% when helper is free and falls back to 1-core instantaneously
      * when Layer 0 or Still JPEG owns it! */
 #if FS_HAS_V71R7
-    if (want_lut) {
+    if (!hung_dma && (!arm_hal || rc == Z8_FS_OK || rc == Z8_FS_BYPASS) && want_lut) {
         uint32_t cgen = 0u;
         int live_use_smp = (fx_z8_lut_frame_count(v71r7_io_gate()) == 0u) ? 2 : 0;
         uint32_t *cache_4mib = v71r7_layer0_cache_acquire(&cgen);
@@ -1738,6 +1862,10 @@ static int filmsim_live_worker_step(struct filmsim_runtime_context *ctx)
             } else {
                 lcd_share_ok = 0;
             }
+            if (arm_hal && filmsim_live_cancelled(ctx)) {
+                rc = Z8_FS_CANCELLED_DIRTY;
+                lcd_share_ok = 0;
+            }
         }
     }
 #endif
@@ -1745,11 +1873,12 @@ static int filmsim_live_worker_step(struct filmsim_runtime_context *ctx)
     /* V71.6/V71.7 Stage 1: Live Mode 2 NV12 HDF prefers XM6 Core 0 Slot 41
      * (MODE_LIVE_256_YC, 35ms bounded timeout, pre-clean + post-inv); instant fallback
      * to NEON-sentinel-gated ARM NEON if hardware absent (QEMU), Core 0 busy, or IOMMU OOB. */
-    if (!hung_dma && want_fs_live && z8_filmsim_cfg_needs_hdf(&cfg)) {
-        int xrc = z8_xm6_live_hdf_nv12(&ctx->xm6, cfg.xm6_mode,
-                                       y_ptr, c_ptr, y_dma, c_dma,
-                                       w, h, w, w,
-                                       Z8_HDF_SPEC_PACK(cfg.hdf_level, cfg.hdf_style));
+    if (!hung_dma && need_hdf) {
+        int xrc = arm_hal ? Z8_XM6_LIVE_FALLBACK
+                          : z8_xm6_live_hdf_nv12(&ctx->xm6, cfg.xm6_mode,
+                                                 y_ptr, c_ptr, y_dma, c_dma,
+                                                 w, h, w, w,
+                                                 Z8_HDF_SPEC_PACK(cfg.hdf_level, cfg.hdf_style));
         if (xrc == Z8_XM6_LIVE_OK) {
             rc = Z8_FS_OK;
             stages |= Z8_FS_STAGE_HDF;
@@ -1760,6 +1889,7 @@ static int filmsim_live_worker_step(struct filmsim_runtime_context *ctx)
             rc = Z8_FS_CANCELLED_DIRTY;
         } else if (rt_neon_allowed()) {
             uint32_t hstages = 0u;
+            ran_arm_hdf = 1;
             int hrc = z8_filmsim_apply_live_nv12(y_ptr, w, c_ptr, w, w, h,
                                                  FILMSIM_LIVE_GRAIN_SEED,
                                                  &cfg,
@@ -1769,6 +1899,9 @@ static int filmsim_live_worker_step(struct filmsim_runtime_context *ctx)
             if (hrc == Z8_FS_OK) {
                 rc = Z8_FS_OK;
                 stages |= hstages;
+            } else if (hrc == Z8_FS_HUNG_SMP) {
+                hung_dma = 1;
+                rc = Z8_FS_CANCELLED_DIRTY;
             } else if (!stages) {
                 rc = hrc;
             }
@@ -1828,7 +1961,7 @@ static int filmsim_live_worker_step(struct filmsim_runtime_context *ctx)
         atomic_fetch_add_explicit(&ctx->live_skipped, 1u, memory_order_relaxed);
     }
     filmsim_reader_leave(ctx);
-    return 1;
+    return ran_arm_hdf ? (arm_hal ? 3 : 2) : 1;
 }
 
 static void filmsim_live_worker_entry(void *arg)
@@ -1837,7 +1970,14 @@ static void filmsim_live_worker_entry(void *arg)
     rt_neon_probe_once();
     for (;;) {
         int did_work = filmsim_live_worker_step(ctx);
-        if (did_work) {
+        if (did_work >= 3) {
+            /* Guaranteed >= 8 ms contiguous post-frame CPU2 RTOS breathing floor after
+             * multi-stage ARM Red Halation V6 frames so prio 32..40 tasks (CVSTLV, AFLENS,
+             * WTDG_C3) drain cleanly even when back-to-back Live frames are queued. */
+            FS_SLEEP_MS(8u);
+        } else if (did_work == 2) {
+            FS_SLEEP_MS(1u);
+        } else if (did_work) {
             la_native_yield();
         } else {
             int quiet = atomic_load_explicit(&ctx->stopped, memory_order_acquire) ||
@@ -2396,24 +2536,23 @@ static struct filmsim_runtime_context *filmsim_ensure_context(void)
                    ? winner : 0;
     }
 
-    /* V71.7-r18: Photo worker on CPU2 prio 31 (strictly below Layer 0 photo_worker/pb_worker/
-     * filmsim_live_worker at prio 30 so 45MP still develop NEVER starves live preview or
-     * playback on CPU2, while remaining strictly above stock bulk tasks CVSTLV/SUBSEL at 32). */
+    /* V6.7 Phase 1: Photo worker on CPU2 tskpri = 43 (TCB prio = 42 > WTDG_C3 40, strictly
+     * below CVSTLV/SUBSEL 32, AFLENS 36, WTDG_C3 40, and LiveView workers at tskpri = 42). */
     if (ctx->photo_stack &&
         la_native_cpu2_start(&ctx->photo_task, filmsim_photo_worker_entry, ctx,
                              (void *)(((uintptr_t)ctx->photo_stack + 15u) & ~(uintptr_t)15u),
-                             32768u, 31u)) {
+                             32768u, FILMSIM_PHOTO_WORKER_PRIO)) {
         atomic_store_explicit(&ctx->photo_worker_ready, 1u, memory_order_release);
     } else {
         ctx->error |= 1u;
     }
 
-    /* Async Live worker on CPU2 prio 30 (strictly below real-time AF/CV/audio prio 2..28,
-     * preempting filmsim_photo_worker at prio 31 and bulk CVSTLV/CVSTST/SUBSEL at prio 32) */
+    /* V6.7 Phase 1: Async Live worker on CPU2 tskpri = 42 (TCB prio = 41 > WTDG_C3 40,
+     * yields cleanly to CVSTLV/SUBSEL 32, AFLENS 36 & WTDG_C3 40 while above Still 43). */
     if (ctx->live_stack &&
         la_native_cpu2_start(&ctx->live_task, filmsim_live_worker_entry, ctx,
                              (void *)(((uintptr_t)ctx->live_stack + 15u) & ~(uintptr_t)15u),
-                             32768u, 30u)) {
+                             32768u, FILMSIM_LIVE_WORKER_PRIO)) {
         atomic_store_explicit(&ctx->live_worker_ready, 1u, memory_order_release);
     } else {
         ctx->error |= 2u;
@@ -2575,6 +2714,8 @@ void filmsim_runtime_on_stop(void)
     atomic_store_explicit(&ctx->cfg_active, 0u, memory_order_release);
     atomic_store_explicit(&ctx->dormant, 1u, memory_order_release);
     atomic_store_explicit(&ctx->lv_cancel, 1u, memory_order_release);
+    fs_rtos_chg_pri_safe(ctx->live_task.id, FILMSIM_DRAIN_BOOST_PRIO);
+    fs_rtos_chg_pri_safe(ctx->photo_task.id, FILMSIM_DRAIN_BOOST_PRIO);
     filmsim_lcd_shared_invalidate(ctx);
     z8_xm6_set_pool_suspended(&ctx->xm6, 1u);
     z8_nfsp_cancel(&ctx->photo);
@@ -2612,6 +2753,8 @@ uint32_t filmsim_runtime_pool_suspend(void)
         z8_xm6_set_pool_suspended(&ctx->xm6, 1u);
         z8_nfsp_cancel_pool(&ctx->photo);
         z8_nfsp_cancel_pool(&ctx->photo_slot1);
+        fs_rtos_chg_pri_safe(ctx->live_task.id, FILMSIM_DRAIN_BOOST_PRIO);
+        fs_rtos_chg_pri_safe(ctx->photo_task.id, FILMSIM_DRAIN_BOOST_PRIO);
 
         /* V71.7-r17: Bounded drain up to 2.5 s (1250 x 2 ms) of BOTH photo slots
          * (including committed READY and safely-drained QUARANTINE) AND Live arena_blk
@@ -2644,9 +2787,13 @@ uint32_t filmsim_runtime_pool_suspend(void)
                 break;
             }
             FS_SLEEP_MS(2u);
+            fs_rtos_chg_pri_safe(ctx->live_task.id, FILMSIM_DRAIN_BOOST_PRIO);
+            fs_rtos_chg_pri_safe(ctx->photo_task.id, FILMSIM_DRAIN_BOOST_PRIO);
         }
         /* Release dedicated 512 KiB Slot 41 Class 0x24 ext_ws (strictly guarded against UAF) */
         extws_rc = z8_xm6_release_ext_ws(&ctx->xm6);
+        fs_rtos_chg_pri_safe(ctx->live_task.id, FILMSIM_LIVE_WORKER_PRIO);
+        fs_rtos_chg_pri_safe(ctx->photo_task.id, FILMSIM_PHOTO_WORKER_PRIO);
     }
     int l0_rc = rt_layer0_pool_suspend();
 
@@ -2664,10 +2811,36 @@ uint32_t filmsim_runtime_pool_suspend(void)
     return rc;
 }
 
+void filmsim_runtime_drain_boost_workers(int boost)
+{
+    struct filmsim_runtime_context *ctx = filmsim_ctx_get();
+    if (!ctx) {
+        return;
+    }
+    if (boost) {
+        fs_rtos_chg_pri_safe(ctx->live_task.id, FILMSIM_DRAIN_BOOST_PRIO);
+        fs_rtos_chg_pri_safe(ctx->photo_task.id, FILMSIM_DRAIN_BOOST_PRIO);
+        return;
+    }
+    if (atomic_load_explicit(&ctx->stopped, memory_order_acquire)) {
+        return;
+    }
+    if (atomic_load_explicit(&ctx->pool_suspended, memory_order_acquire) &&
+        (z8_nfsp_class24_busy(&ctx->photo) != 0 ||
+         z8_nfsp_class24_busy(&ctx->photo_slot1) != 0 ||
+         ctx->arena_blk.handle != 0)) {
+        return;
+    }
+    fs_rtos_chg_pri_safe(ctx->live_task.id, FILMSIM_LIVE_WORKER_PRIO);
+    fs_rtos_chg_pri_safe(ctx->photo_task.id, FILMSIM_PHOTO_WORKER_PRIO);
+}
+
 void filmsim_runtime_pool_resume(void)
 {
     struct filmsim_runtime_context *ctx = filmsim_ctx_get();
     if (ctx) {
+        fs_rtos_chg_pri_safe(ctx->live_task.id, FILMSIM_LIVE_WORKER_PRIO);
+        fs_rtos_chg_pri_safe(ctx->photo_task.id, FILMSIM_PHOTO_WORKER_PRIO);
         atomic_store_explicit(&ctx->lv_lbuf_tee_clean_mask, 0u, memory_order_release);
         z8_xm6_set_pool_suspended(&ctx->xm6, 0u);
         atomic_store_explicit(&ctx->pool_suspended, 0u, memory_order_release);
@@ -2833,7 +3006,23 @@ int filmsim_runtime_live_begin_submit_nv12(unsigned width, unsigned height,
         return -1;
     }
     struct filmsim_runtime_context *ctx = filmsim_ctx_get();
-    if (!ctx || !filmsim_reader_enter(ctx)) {
+    if (!ctx) {
+        return -1;
+    }
+    {
+        Z8FilmSimConfig sub_cfg;
+        uint32_t sub_act = 0u;
+        filmsim_resolve_live_cfg(ctx, &sub_cfg, &sub_act, 0);
+        if (sub_act && sub_cfg.live_link == Z8_LIVE_LINK_ON &&
+            sub_cfg.wysiwyg_preview == Z8_WYSIWYG_ON &&
+            z8_filmsim_cfg_needs_hdf(&sub_cfg) &&
+            sub_cfg.hdf_style >= Z8_HDF_STYLE_HALATION_RED &&
+            (rt_preview_lut_is_active() == rt_live_lut_is_active(0)) &&
+            (filmsim_runtime_live_layer0_feed_active() || rt_layer0_viewfinder_active())) {
+            return -1;
+        }
+    }
+    if (!filmsim_reader_enter(ctx)) {
         return -1;
     }
     if (!ctx->live_ws_ready || !ctx->arena_blk.cpu ||
@@ -3296,7 +3485,7 @@ void filmsim_runtime_live_copy_nv12_smp(uint8_t *dst_y, uint8_t *dst_uv,
         (void)v71r7_smp_ensure_started();
         (void)v71r7_smp_run_stripes_copy(FX_Z8_LUT_HELPER_REAR, h, 64u,
                                          fs_nv12_copy_stripe_cb, &job, sizeof(job),
-                                         FX_Z8_HB_REAR_STEP);
+                                         FX_Z8_HB_COUNT);
         return;
     }
 #endif
@@ -3499,15 +3688,28 @@ int filmsim_runtime_live_layer0_feed_active(void)
         !ctx->live_ws_ready) {
         return 0;
     }
+    Z8FilmSimConfig cfg;
+    uint32_t active = 0u;
+    filmsim_resolve_live_cfg(ctx, &cfg, &active, 0);
+    int arm_hal = (active && cfg.live_link == Z8_LIVE_LINK_ON &&
+                   z8_filmsim_cfg_needs_hdf(&cfg) &&
+                   cfg.hdf_style >= Z8_HDF_STYLE_HALATION_RED);
+    if (arm_hal && cfg.wysiwyg_preview == Z8_WYSIWYG_ON &&
+        (rt_preview_lut_is_active() == rt_live_lut_is_active(0)) &&
+        rt_layer0_viewfinder_active()) {
+        return 1;
+    }
     uint64_t last = atomic_load_explicit(&ctx->l0_feed_last_push_us, memory_order_acquire);
     if (last == 0u) {
         return 0;
     }
     uint64_t now = z8_fs_plat_time_us();
-    /* V71.7-r18: Widen post-roll reverse-feed grace (650 ms -> 1500 ms) so shutter
-     * blackout and 2-shot bursts do not spuriously wake filmsim_live_worker against Layer 0,
-     * while preserving 220 ms normal fallback when Layer 0 stops outside shutter. */
-    uint64_t grace_us = live_runtime_post_roll_active() ? UINT64_C(1500000) : UINT64_C(220000);
+    /* V71.7-r18 + V6.7 Phase 1: Keep 1500 ms post-roll grace across shutter blackout and
+     * 220 ms normal grace for XM6 HDF (style < 3), while widening ARM Red Halation V6
+     * (style >= 3) normal grace to 1200 ms so heavy frames + AF preemption never wake
+     * filmsim_live_worker to run a second concurrent Red Halation pass on CPU2. */
+    uint64_t normal_grace_us = arm_hal ? UINT64_C(1200000) : UINT64_C(220000);
+    uint64_t grace_us = live_runtime_post_roll_active() ? UINT64_C(1500000) : normal_grace_us;
     return (now >= last && (now - last) < grace_us) ? 1 : 0;
 }
 

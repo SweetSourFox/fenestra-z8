@@ -33,6 +33,7 @@
  * production runtime context, service calls, and Live Mode 2 worker step with zero edits
  * to production headers. */
 #define FILMSIM_HOST_TEST_MOCK_IPC 1
+#define FILMSIM_HOST_TEST_MOCK_VIEWFINDER 1
 #include "../src/runtime/filmsim_runtime.c"
 
 /* Include CEVA-XM6 FilmGrain reference header (no naming collisions with z8_xm6_bridge.h) */
@@ -6466,6 +6467,101 @@ static void test_group_r_v71r27_hdf_3styles(uint8_t *zf_raw, const z8_zf_grain_m
     printf("  PASS (r)\n");
 }
 
+static int g_mock_l0_viewfinder_active = 0;
+int filmsim_host_test_layer0_viewfinder_active(void)
+{
+    return g_mock_l0_viewfinder_active;
+}
+
+static void test_group_s_v67_phase1_rtos_prio_and_dual_run_block(void)
+{
+    printf("[Group (s)] V6.7 Phase 1 RTOS prio (42/43 > WTDG 40), 1200ms grace & dual-run block...\n");
+    _Static_assert(FILMSIM_LIVE_WORKER_PRIO == 42u && FILMSIM_LIVE_WORKER_PRIO > 40u,
+                   "filmsim_live_worker tskpri must be 42 (> WTDG 40)");
+    _Static_assert(FILMSIM_PHOTO_WORKER_PRIO == 43u &&
+                   FILMSIM_PHOTO_WORKER_PRIO > FILMSIM_LIVE_WORKER_PRIO,
+                   "filmsim_photo_worker tskpri must be 43 (> live 42 > WTDG 40)");
+    _Static_assert(FILMSIM_DRAIN_BOOST_PRIO == 30u,
+                   "drain boost tskpri must restore 30");
+
+    MockXm6Env env;
+    mock_env_init(&env);
+    Z8Xm6HwOps hw = mock_hw_ops(&env);
+    struct filmsim_runtime_context *rt =
+        (struct filmsim_runtime_context *)filmsim_host_alloc((uint32_t)sizeof(*rt));
+    rt->magic = FILMSIM_RUNTIME_MAGIC;
+    rt->size  = (uint32_t)sizeof(*rt);
+    z8_xm6_bridge_init(&rt->xm6, &hw);
+    mock_env_bind_host_win(&env, 0x28U, rt, (uint32_t)sizeof(*rt), 0x41000000U);
+    reset_host_dram_bump(&rt->xm6, 0U);
+    atomic_store_explicit(&g_ctx_slot, rt, memory_order_release);
+    atomic_store_explicit(&rt->live_worker_ready, 1U, memory_order_release);
+    assert(filmsim_ensure_arena(rt, FS_ARENA_FULL_BYTES) == 1);
+    rt->live_ws_ready = 1U;
+    g_mock_live_status = LIVE_REQUESTED;
+    g_mock_post_roll_active = 0;
+
+    Z8FilmSimConfig cfg;
+    z8_filmsim_cfg_default(&cfg);
+    cfg.hdf_level = Z8_HDF_MEDIUM;
+    cfg.hdf_style = Z8_HDF_STYLE_HALATION_RED; /* ARM Red Halation V6 (style=3) */
+    cfg.live_link = Z8_LIVE_LINK_ON;
+    cfg.wysiwyg_preview = Z8_WYSIWYG_ON;
+    z8_filmsim_cfg_finalize(&cfg, 77U);
+    filmsim_publish_cfg(rt, &cfg, 1U, 1U, 0ULL);
+
+    uint8_t *sub_y = NULL, *sub_uv = NULL;
+    uint32_t ys = 0U, uvs = 0U;
+
+    /* 1. Layer 0 viewfinder active (even with l0_feed_last_push_us == 0) MUST block same-core
+     *    duplicate Red Halation V6 submissions when !still_pending! */
+    atomic_store_explicit(&rt->l0_feed_last_push_us, 0ULL, memory_order_release);
+    g_mock_l0_viewfinder_active = 1;
+    assert(filmsim_runtime_live_layer0_feed_active() == 1);
+    assert(filmsim_runtime_live_independent_active() == 0);
+    assert(filmsim_runtime_live_begin_submit_nv12(1024U, 682U, &sub_y, &sub_uv, &ys, &uvs) < 0);
+
+    /* 2. 1200 ms grace for style >= 3: at +850 ms after push (> old 220 ms, < 1200 ms),
+     *    even if viewfinder_active transiently drops to 0, dual-run stays blocked! */
+    g_mock_l0_viewfinder_active = 0;
+    g_plat_clock_us = UINT64_C(2000000);
+    FsLayer0LivePush push;
+    assert(filmsim_runtime_live_begin_layer0_push(1024U, 682U, 0U,
+               Z8_HDF_SPEC_PACK(Z8_HDF_MEDIUM, Z8_HDF_STYLE_HALATION_RED), &push) == 1);
+    filmsim_runtime_live_commit_layer0_push(&push, 1024U, 682U, g_plat_clock_us, 0U,
+               Z8_HDF_SPEC_PACK(Z8_HDF_MEDIUM, Z8_HDF_STYLE_HALATION_RED), 1);
+
+    g_plat_clock_us += UINT64_C(850000); /* +850 ms */
+    assert(filmsim_runtime_live_layer0_feed_active() == 1);
+    assert(filmsim_runtime_live_independent_active() == 0);
+    assert(filmsim_runtime_live_begin_submit_nv12(1024U, 682U, &sub_y, &sub_uv, &ys, &uvs) < 0);
+
+    /* 3. Beyond 1200 ms (+1250 ms) with viewfinder_active == 0 -> independent Live fallback unlocks! */
+    g_plat_clock_us += UINT64_C(400000); /* +1250 ms total */
+    assert(filmsim_runtime_live_layer0_feed_active() == 0);
+    assert(filmsim_runtime_live_independent_active() == 1);
+    int sl = filmsim_runtime_live_begin_submit_nv12(1024U, 682U, &sub_y, &sub_uv, &ys, &uvs);
+    assert(sl >= 0);
+    filmsim_runtime_live_commit_submit_nv12(sl, 1024U, 682U, g_plat_clock_us, 0);
+
+    /* 4. XM6 Standard HDF (style=0 < 3) still uses 220 ms fast fallback grace! */
+    cfg.hdf_style = Z8_HDF_STYLE_STANDARD;
+    z8_filmsim_cfg_finalize(&cfg, 78U);
+    filmsim_publish_cfg(rt, &cfg, 1U, 1U, 0ULL);
+    assert(filmsim_runtime_live_begin_layer0_push(1024U, 682U, 0U, Z8_HDF_MEDIUM, &push) == 1);
+    filmsim_runtime_live_commit_layer0_push(&push, 1024U, 682U, g_plat_clock_us, 0U, Z8_HDF_MEDIUM, 1);
+    g_plat_clock_us += UINT64_C(250000); /* +250 ms (> 220 ms) */
+    assert(filmsim_runtime_live_layer0_feed_active() == 0);
+
+    g_mock_l0_viewfinder_active = 0;
+    g_mock_live_status = 0U;
+    atomic_store_explicit(&g_ctx_slot, NULL, memory_order_release);
+    z8_xm6_release_ext_ws(&rt->xm6);
+    filmsim_host_free(rt);
+    mock_env_destroy(&env);
+    printf("  PASS (s)\n");
+}
+
 int main(void)
 {
     assert(posix_memalign((void **)&g_host_dram, 512U, HOST_DRAM_SIZE) == 0);
@@ -6493,10 +6589,11 @@ int main(void)
     test_group_p_v71r19_interleave_fused_mirror(zf_raw, &zf_maps);
     test_group_q_v71r26_dynamic_grain_and_live_sizes(&zf_maps);
     test_group_r_v71r27_hdf_3styles(zf_raw, &zf_maps);
+    test_group_s_v67_phase1_rtos_prio_and_dual_run_block();
 
     filmsim_host_free(zf_raw);
     free(g_host_dram);
 
-    printf("\n=== ALL 18 XM6 BRIDGE + V71.7-r27 TEST GROUPS (a..r) PASSED (0-DIFF, ASan+UBSan CLEAN) ===\n");
+    printf("\n=== ALL 19 XM6 BRIDGE + V71.7-r27+V6.7 TEST GROUPS (a..s) PASSED (0-DIFF, ASan+UBSan CLEAN) ===\n");
     return 0;
 }

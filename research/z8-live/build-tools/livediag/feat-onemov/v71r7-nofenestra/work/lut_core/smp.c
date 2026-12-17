@@ -69,9 +69,16 @@ static int smp_can_schedule(void)
     return 1;
 #else
     uint64_t daif = 0u;
-    const volatile uint32_t *pcb = 0;
-    __asm__ volatile("mrs %0, daif; mrs %1, tpidr_el1" : "=r"(daif), "=r"(pcb));
-    return (daif & 0x80u) == 0u && pcb != 0 && pcb[0x50 / 4u] == 0u && pcb[0x14 / 4u] != 0u;
+    uintptr_t tp = 0u;
+    __asm__ volatile("mrs %0, daif; mrs %1, tpidr_el1" : "=r"(daif), "=r"(tp));
+    if ((daif & 0x80u) != 0u) {
+        return 0;
+    }
+    if (tp < UINT64_C(0xa00000000) || tp >= UINT64_C(0xa40000000) || (tp & 7u) != 0u) {
+        return 0;
+    }
+    const volatile uint32_t *pcb = (const volatile uint32_t *)tp;
+    return *(const volatile uint64_t *)tp != 0u && pcb[0x50 / 4u] == 0u && pcb[0x14 / 4u] != 0u;
 #endif
 }
 
@@ -213,16 +220,13 @@ static void *smp_host_worker_thread(void *arg)
         uint32_t parked = (expected & ~V71R7_SMP_PHASE_MASK) | V71R7_SMP_PHASE_PARKED;
         if (!__atomic_compare_exchange_n(&w->phase, &claimed, parked,
                                          0, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
-            /* Caller quarantined us on timeout -> mark QUAR_DRAINED (5, NOT QUEUED=2!) and exit */
+            /* Caller quarantined us on timeout -> mark QUAR_DRAINED (5, NOT QUEUED=2!) and re-park at cv */
             uint32_t drained = (claimed & ~V71R7_SMP_PHASE_MASK) | V71R7_SMP_PHASE_QUAR_DRAINED;
             __atomic_store_n(&w->phase, drained, __ATOMIC_RELEASE);
-            return 0;
+            continue;
         }
     }
-    uint32_t cur = __atomic_load_n(&w->phase, __ATOMIC_RELAXED);
-    if ((cur & V71R7_SMP_PHASE_MASK) != V71R7_SMP_PHASE_QUAR_DRAINED) {
-        __atomic_store_n(&w->phase, V71R7_SMP_PHASE_DEAD, __ATOMIC_RELEASE);
-    }
+    __atomic_store_n(&w->phase, V71R7_SMP_PHASE_DEAD, __ATOMIC_RELEASE);
     return 0;
 }
 
@@ -268,10 +272,10 @@ static void smp_el1_worker_task(void *arg)
         uint32_t parked = (expected & ~V71R7_SMP_PHASE_MASK) | V71R7_SMP_PHASE_PARKED;
         if (!__atomic_compare_exchange_n(&w->phase, &claimed, parked,
                                          0, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
-            /* Caller quarantined us on timeout -> mark QUAR_DRAINED (5) and exit permanently */
+            /* Caller quarantined us on timeout -> mark QUAR_DRAINED (5) and re-park at SEM_WAIT */
             uint32_t drained = (claimed & ~V71R7_SMP_PHASE_MASK) | V71R7_SMP_PHASE_QUAR_DRAINED;
             __atomic_store_n(&w->phase, drained, __ATOMIC_RELEASE);
-            return;
+            continue;
         }
     }
     __atomic_store_n(&w->phase, V71R7_SMP_PHASE_DEAD, __ATOMIC_RELEASE);
@@ -347,15 +351,15 @@ int v71r7_smp_ensure_started(void)
         w->wake_sem = sem;
         w->stack_raw = stack_raw;
 
-        /* V71.7-r18: Keep CPU1 Rear+Still helper at prio 30; place CPU0 Still-only helper at
-         * prio 31 so 45MP still SMP never contends with EXMCUSRV/EYEDEV/TPL (prio 30) and
-         * shares CPU0 fairly with Live mux_worker (prio 31). */
+        /* V6.7 Phase 1 (hardware blackbox calibrated): Place CPU1 Rear+Still helper (helpers[0],
+         * core==2) & CPU0 Still-only helper (helpers[1], core==1) at tskpri=42 (TCB prio=41 > 40),
+         * where CPU1/CPU2 have 0 stock tasks, strictly below SCN_ANLZ/USB-PTP/WTDG (<=40). */
         const V71r7RtosTask task = {
             .attributes  = 0u,
             .reserved    = 0u,
             .context     = (uintptr_t)w,
             .entry       = (uintptr_t)smp_el1_worker_task,
-            .priority    = (w->core == 1u) ? 31u : V71R7_SMP_PRIORITY,
+            .priority    = V71R7_SMP_HELPER_PRIORITY,
             .reserved2   = 0u,
             .stack_bytes = V71R7_SMP_STACK_BYTES,
             .stack       = stack_aligned,
@@ -391,6 +395,20 @@ static uint32_t smp_revoke_queued(V71r7SmpHelper *w, uint32_t state)
 {
     if ((state & V71R7_SMP_PHASE_MASK) == V71R7_SMP_PHASE_QUEUED) {
         uint32_t parked = state ^ (V71R7_SMP_PHASE_QUEUED ^ V71R7_SMP_PHASE_PARKED);
+        if (__atomic_compare_exchange_n(&w->phase, &state, parked,
+                                        0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            return parked;
+        }
+    }
+    return state;
+}
+
+static uint32_t smp_recover_drained(V71r7SmpHelper *w, uint32_t state)
+{
+    if ((state & V71R7_SMP_PHASE_MASK) == V71R7_SMP_PHASE_QUAR_DRAINED) {
+        w->job = 0;
+        w->job_gen = 0u;
+        uint32_t parked = (state & ~V71R7_SMP_PHASE_MASK) | V71R7_SMP_PHASE_PARKED;
         if (__atomic_compare_exchange_n(&w->phase, &state, parked,
                                         0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
             return parked;
@@ -504,6 +522,7 @@ static int smp_run_stripes_internal(uint64_t helper_owner, uint32_t total_rows, 
     /* Arbitrate helper ownership through FxZ8LutIoGate (JPEG preempts Rear!) */
     uint64_t gstate = __atomic_load_n(&gate->state, __ATOMIC_ACQUIRE);
     uint32_t epoch = (gstate & 1u) ? (uint32_t)(gstate >> 32) : 0u;
+    int gate_denied = 0;
 
     if (epoch != 0u) {
         if (is_jpeg) {
@@ -518,9 +537,12 @@ static int smp_run_stripes_internal(uint64_t helper_owner, uint32_t total_rows, 
                     break;
                 }
                 smp_backoff_short();
-                if ((attempt & 3u) == 3u) {
+                if ((attempt & 3u) == 3u && smp_can_schedule()) {
                     (void)smp_delay_ms(1u);
                 }
+            }
+            if (!took_gate_helpers && epoch != 0u) {
+                gate_denied = 1;
             }
         } else {
             /* Rear is strictly non-blocking and yields whenever JPEG is waiting or active */
@@ -529,10 +551,16 @@ static int smp_run_stripes_internal(uint64_t helper_owner, uint32_t total_rows, 
                 took_gate_helpers = 1;
             } else {
                 __atomic_fetch_add(&pool->rear_preempted_cnt, 1u, __ATOMIC_RELAXED);
+                gate_denied = 1;
             }
         }
-    } else if ((gstate & (FX_Z8_LUT_IO_STOPPED | FX_Z8_LUT_IO_EARLY_OFF)) == 0u) {
-        /* Gate not opened yet (e.g. standalone early test): serialize via pool->local_lock */
+    } else if ((gstate & (FX_Z8_LUT_IO_STOPPED | FX_Z8_LUT_IO_EARLY_OFF)) != 0u) {
+        gate_denied = 1;
+    }
+
+    /* Unconditionally serialize helper dispatch / recover_drained / job_ring via local_lock
+     * so an epoch 0 -> fx_z8_lut_io_reopen(1) transition can NEVER split-brain two callers! */
+    if (!gate_denied) {
         if (is_jpeg) {
             for (unsigned attempt = 0u; attempt < 25u; ++attempt) {
                 uint32_t zero = 0u;
@@ -555,7 +583,10 @@ static int smp_run_stripes_internal(uint64_t helper_owner, uint32_t total_rows, 
         }
     }
 
-    if (!took_gate_helpers && !took_local_lock) {
+    if (!took_local_lock) {
+        if (took_gate_helpers) {
+            fx_z8_lut_helpers_drop(gate, helper_owner);
+        }
         if (is_jpeg) {
             __atomic_fetch_sub(&pool->jpeg_waiting, 1u, __ATOMIC_RELEASE);
         }
@@ -564,14 +595,17 @@ static int smp_run_stripes_internal(uint64_t helper_owner, uint32_t total_rows, 
         return 0;
     }
 
+    for (unsigned i = 0u; i < V71R7_SMP_HELPER_COUNT; ++i) {
+        V71r7SmpHelper *w = &pool->helpers[i];
+        (void)smp_recover_drained(w, __atomic_load_n(&w->phase, __ATOMIC_ACQUIRE));
+    }
+
     uint64_t gen = __atomic_fetch_add(&pool->generation, 1u, __ATOMIC_RELAXED) + 1u;
     V71r7SmpJob *job = smp_pick_free_job_slot(pool, gen);
     if (!job) {
+        __atomic_store_n(&pool->local_lock, 0u, __ATOMIC_RELEASE);
         if (took_gate_helpers) {
             fx_z8_lut_helpers_drop(gate, helper_owner);
-        }
-        if (took_local_lock) {
-            __atomic_store_n(&pool->local_lock, 0u, __ATOMIC_RELEASE);
         }
         if (is_jpeg) {
             __atomic_fetch_sub(&pool->jpeg_waiting, 1u, __ATOMIC_RELEASE);
@@ -624,7 +658,7 @@ static int smp_run_stripes_internal(uint64_t helper_owner, uint32_t total_rows, 
         if (!is_jpeg && w->core == 1u) {
             continue;
         }
-        uint32_t st = __atomic_load_n(&w->phase, __ATOMIC_ACQUIRE);
+        uint32_t st = smp_recover_drained(w, __atomic_load_n(&w->phase, __ATOMIC_ACQUIRE));
         if ((st & V71R7_SMP_PHASE_MASK) != V71R7_SMP_PHASE_PARKED) {
             continue;
         }
@@ -693,7 +727,9 @@ static int smp_run_stripes_internal(uint64_t helper_owner, uint32_t total_rows, 
 
     if (dispatched_mask != 0u) {
         uint64_t t_join_start = smp_now_us();
-        uint64_t timeout_us = (override_ms ? override_ms : (is_jpeg ? 50u : 200u)) * UINT64_C(1000);
+        uint64_t def_ms = is_jpeg ? (uint64_t)V71R7_SMP_JPEG_JOIN_TIMEOUT_MS
+                                  : (uint64_t)V71R7_SMP_JOIN_TIMEOUT_MS;
+        uint64_t timeout_us = (override_ms ? override_ms : def_ms) * UINT64_C(1000);
         while (dispatched_mask != 0u) {
             uint64_t now = smp_now_us();
             int expired = (now >= t_join_start && (now - t_join_start) >= timeout_us);
@@ -724,7 +760,13 @@ static int smp_run_stripes_internal(uint64_t helper_owner, uint32_t total_rows, 
                 }
             }
             if (dispatched_mask != 0u) {
-                smp_backoff_short();
+                if (now < t_join_start || (now - t_join_start) < UINT64_C(500) ||
+                    !smp_can_schedule()) {
+                    smp_backoff_short();
+                } else {
+                    (void)smp_delay_ms(1u);
+                    __atomic_fetch_add(&pool->sync_yields, 1u, __ATOMIC_RELAXED);
+                }
                 if (caller_hb_slot < FX_Z8_HB_COUNT) {
                     v71r7_heartbeat_progress(caller_hb_slot);
                 }
@@ -738,7 +780,7 @@ static int smp_run_stripes_internal(uint64_t helper_owner, uint32_t total_rows, 
     unsigned undrained_mask = 0u;
     if (quarantined_mask != 0u) {
         if (override_ms == 0u) {
-            for (unsigned d = 0u; d < 50u; ++d) {
+            for (unsigned d = 0u; d < 100u; ++d) {
                 unsigned still = 0u;
                 for (unsigned i = 0u; i < V71R7_SMP_HELPER_COUNT; ++i) {
                     if (!(quarantined_mask & (1u << i))) {
@@ -753,16 +795,20 @@ static int smp_run_stripes_internal(uint64_t helper_owner, uint32_t total_rows, 
                 if (still == 0u) {
                     break;
                 }
-                (void)smp_delay_ms(1u);
+                if (smp_can_schedule()) {
+                    (void)smp_delay_ms(1u);
+                } else {
+                    smp_backoff_short();
+                }
             }
         }
         for (unsigned i = 0u; i < V71R7_SMP_HELPER_COUNT; ++i) {
             if (!(quarantined_mask & (1u << i))) {
                 continue;
             }
-            uint32_t ph = __atomic_load_n(&pool->helpers[i].phase, __ATOMIC_ACQUIRE) &
-                          V71R7_SMP_PHASE_MASK;
-            if (ph == V71R7_SMP_PHASE_QUARANTINED) {
+            V71r7SmpHelper *w = &pool->helpers[i];
+            uint32_t st = smp_recover_drained(w, __atomic_load_n(&w->phase, __ATOMIC_ACQUIRE));
+            if ((st & V71R7_SMP_PHASE_MASK) == V71R7_SMP_PHASE_QUARANTINED) {
                 undrained_mask |= (1u << i);
             }
         }
@@ -772,11 +818,9 @@ static int smp_run_stripes_internal(uint64_t helper_owner, uint32_t total_rows, 
         v71r7_heartbeat_idle(caller_hb_slot);
     }
 
+    __atomic_store_n(&pool->local_lock, 0u, __ATOMIC_RELEASE);
     if (took_gate_helpers) {
         fx_z8_lut_helpers_drop(gate, helper_owner);
-    }
-    if (took_local_lock) {
-        __atomic_store_n(&pool->local_lock, 0u, __ATOMIC_RELEASE);
     }
     if (is_jpeg) {
         __atomic_fetch_sub(&pool->jpeg_waiting, 1u, __ATOMIC_RELEASE);
@@ -869,7 +913,7 @@ uint32_t v71r7_smp_online_helpers(void)
     for (unsigned i = 0u; i < V71R7_SMP_HELPER_COUNT; ++i) {
         uint32_t ph = __atomic_load_n(&pool->helpers[i].phase, __ATOMIC_ACQUIRE) & V71R7_SMP_PHASE_MASK;
         if (ph == V71R7_SMP_PHASE_PARKED || ph == V71R7_SMP_PHASE_QUEUED ||
-            ph == V71R7_SMP_PHASE_ACTIVE) {
+            ph == V71R7_SMP_PHASE_ACTIVE || ph == V71R7_SMP_PHASE_QUAR_DRAINED) {
             ++n;
         }
     }
@@ -919,11 +963,11 @@ void v71r7_smp_get_stats(V71r7SmpStats *out)
     out->started = 1u;
     for (unsigned i = 0u; i < V71R7_SMP_HELPER_COUNT; ++i) {
         uint32_t ph = __atomic_load_n(&pool->helpers[i].phase, __ATOMIC_ACQUIRE) & V71R7_SMP_PHASE_MASK;
-        if (ph == V71R7_SMP_PHASE_PARKED) {
+        if (ph == V71R7_SMP_PHASE_PARKED || ph == V71R7_SMP_PHASE_QUAR_DRAINED) {
             out->available_helpers += 1u;
         }
         if (ph == V71R7_SMP_PHASE_PARKED || ph == V71R7_SMP_PHASE_QUEUED ||
-            ph == V71R7_SMP_PHASE_ACTIVE) {
+            ph == V71R7_SMP_PHASE_ACTIVE || ph == V71R7_SMP_PHASE_QUAR_DRAINED) {
             out->online_helpers += 1u;
         }
         out->helper_stripes[i] = __atomic_load_n(&pool->helper_stripes[i], __ATOMIC_RELAXED);

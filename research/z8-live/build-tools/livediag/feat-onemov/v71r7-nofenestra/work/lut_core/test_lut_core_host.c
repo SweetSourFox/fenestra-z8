@@ -635,6 +635,7 @@ typedef struct {
     uint64_t ticks;
     uint16_t core;
     char     drive;
+    int      enoent_7fff0000;
     char     root_dir[256];
     char     last_written_path[64];
 } FlightMockCtx;
@@ -662,12 +663,16 @@ static int32_t fmock_open(void *ctx, const char *path, uint32_t flags, uint32_t 
     map_card_path(m, path, real, sizeof(real));
     int oflags = (flags == 0u) ? O_RDONLY : (O_WRONLY | O_CREAT | O_TRUNC);
     int fd = open(real, oflags, 0644);
-    return (fd >= 0) ? (int32_t)fd : -1;
+    if (fd >= 0) {
+        return (int32_t)fd;
+    }
+    return m->enoent_7fff0000 ? (int32_t)0x7FFF0000u : -1;
 }
 
 static uint32_t fmock_write(void *ctx, int32_t fd, const void *buf, uint32_t bytes, uint32_t *done)
 {
     (void)ctx;
+    assert((uint32_t)fd != 0x7FFF0000u);
     ssize_t w = write((int)fd, buf, bytes);
     if (w < 0) {
         if (done) *done = 0u;
@@ -680,6 +685,7 @@ static uint32_t fmock_write(void *ctx, int32_t fd, const void *buf, uint32_t byt
 static uint32_t fmock_close(void *ctx, int32_t fd)
 {
     (void)ctx;
+    assert((uint32_t)fd != 0x7FFF0000u);
     return close((int)fd) == 0 ? 0u : 1u;
 }
 
@@ -803,12 +809,15 @@ static void test_c_photo_flight_and_watchdog(void)
     assert(fp_old != NULL);
     fclose(fp_old);
 
-    /* 5. Verify Drive B routing when active card drive switches to 'B' */
+    /* 5. Verify Drive B routing + positive 0x7FFF0000 missing-file sentinel on clean card */
     v71r7_heartbeat_idle(FX_Z8_HB_REAR_STEP);
     fm.drive = 'B';
+    fm.enoent_7fff0000 = 1;
     v71r7_heartbeat_enter(FX_Z8_HB_WORKER, FX_Z8_STAGE_WORKER_CARD_IO, 88u, 1u);
     fm.ticks += UINT64_C(2100) * FX_Z8_TICKS_PER_MS;
     assert(v71r7_watchdog_poll(fm.ticks) == (1u << FX_Z8_HB_WORKER));
+    assert(v71r7_flight_watchdog_ptr()->dumps_written == 3u);
+    assert(v71r7_flight_watchdog_ptr()->last_err == 0u);
     assert(strcmp(fm.last_written_path, "B:\\FENESTRA\\FXCRASH.LOG") == 0);
     v71r7_heartbeat_idle(FX_Z8_HB_WORKER);
 
@@ -931,6 +940,28 @@ static void test_d_smp_and_quarantine(void)
     assert(after_jpeg.dispatches_jpeg == after_rear.dispatches_jpeg + 1u);
 
     fx_z8_lut_frame_drop(gate);
+
+    /* 3b. Phase 1 Real-Camera Guardrail: V71R7_SMP_HELPER_PRIORITY == 42 (> WTDG 40) &
+     *     V71R7_SMP_JOIN_TIMEOUT_MS == 250 ms -> simulated 120 ms CPU1 USB/PTP (prio 32)
+     *     preemption delay on a JPEG dispatch MUST NOT falsely trigger SMP_QUARANTINE! */
+    _Static_assert(V71R7_SMP_HELPER_PRIORITY == 42u && V71R7_SMP_HELPER_PRIORITY > 40u,
+                   "SMP helper tskpri must be 42 (> WTDG 40)");
+    _Static_assert(V71R7_SMP_JOIN_TIMEOUT_MS == 250u && V71R7_SMP_JOIN_TIMEOUT_MS >= 200u,
+                   "SMP join timeout must be >= 200..250 ms for USB/PTP preemption");
+    v71r7_smp_set_join_timeout_ms(0u); /* Use real default V71R7_SMP_JOIN_TIMEOUT_MS (250 ms) */
+    V71r7SmpStats st_pre;
+    v71r7_smp_get_stats(&st_pre);
+    memset(hits, 0, H * sizeof(uint32_t));
+    vc.sleep_us_helper1 = 120000u; /* 120 ms (> old 50 ms JPEG timeout, < 250 ms new timeout) */
+    v71r7_smp_run_stripes(FX_Z8_LUT_HELPER_JPEG, H, 32u, smp_verify_cb, &vc, FX_Z8_HB_JPEG_LANE0);
+    for (uint32_t r = 0; r < H; ++r) {
+        assert(hits[r] == 1u);
+    }
+    v71r7_smp_get_stats(&st);
+    assert(st.quarantine_cnt == 0u);
+    assert(st.available_helpers == 2u);
+    /* Caller must sleep via smp_delay_ms(1u) after 500 us fast-spin instead of busy-spinning 120 ms! */
+    assert(st.sync_yields >= st_pre.sync_yields + 20u);
 
     /* 4. Timeout quarantine -> FX_Z8_FLIGHT_SMP_QUARANTINE */
     v71r7_smp_set_join_timeout_ms(12u);
@@ -2596,6 +2627,280 @@ static void test_k_r17_pool_suspend_and_undrained_smp(void)
     printf("  PASS (k)\n");
 }
 
+/* ============================================================================
+ * Test (l): V6.7 Round 3 — 1500 ms JPEG Join Timeout (600 ms CPU1 Preemption),
+ *           QUAR_DRAINED Non-Suicidal Re-Parking & True-Deadlock Pinned Slot Guard
+ * ============================================================================ */
+typedef struct {
+    uint32_t *hits;
+    uint32_t  total_rows;
+    unsigned  target_worker;
+    uint32_t  sleep_ms;
+    uint32_t *entered_flag;
+    uint32_t *deadlock_hold;
+} V67R3SmpCtx;
+
+static void v67_r3_smp_cb(void *arg, uint32_t r0, uint32_t r1, unsigned worker_idx)
+{
+    V67R3SmpCtx *c = (V67R3SmpCtx *)arg;
+    if (worker_idx == c->target_worker) {
+        int first = (__atomic_exchange_n(c->entered_flag, 1u, __ATOMIC_ACQ_REL) == 0u);
+        if (first) {
+            if (c->deadlock_hold) {
+                while (__atomic_load_n(c->deadlock_hold, __ATOMIC_ACQUIRE) != 0u) {
+                    usleep(1000u);
+                }
+            } else if (c->sleep_ms > 0u) {
+                usleep(c->sleep_ms * 1000u);
+            }
+        }
+    } else if (c->target_worker != 0u && r0 < 32u) {
+        /* Non-target workers (caller + sibling helper on 3-core JPEG) pause on their first
+         * stripe so target_worker deterministically claims >= 1 stripe before exhaustion. */
+        for (unsigned spin = 0u; spin < 400u; ++spin) {
+            if (__atomic_load_n(c->entered_flag, __ATOMIC_ACQUIRE) != 0u) {
+                break;
+            }
+            usleep(200u);
+        }
+    }
+    for (uint32_t r = r0; r < r1; ++r) {
+        assert(r < c->total_rows);
+        __atomic_fetch_add(&c->hits[r], 1u, __ATOMIC_RELAXED);
+    }
+}
+
+static void test_l_v67_r3_jpeg_1500ms_and_quar_drained_recovery(void)
+{
+    printf("[Test (l)] V6.7-r3 1500ms JPEG join (600ms CPU1 preempt), QUAR_DRAINED recovery & deadlock pin...\n");
+    _Static_assert(V71R7_SMP_JOIN_TIMEOUT_MS == 250u &&
+                   V71R7_SMP_JPEG_JOIN_TIMEOUT_MS == 1500u,
+                   "Scene-differentiated SMP join timeouts: 250ms Rear / 1500ms Still JPEG");
+
+    v71r7_lut_runtime_shutdown_for_test();
+    memset(v71r7_host_dram_region, 0, sizeof(v71r7_host_dram_region));
+    v71r7_flight_init();
+
+    FxZ8LutIoGate *gate = v71r7_io_gate();
+    __atomic_store_n(&gate->state, 0u, __ATOMIC_RELEASE);
+    fx_z8_lut_io_reopen(gate, 0);
+    assert(v71r7_smp_ensure_started() == 1);
+
+    V71r7SmpPool *pool = v71r7_lut_core_smp_pool_peek();
+    assert(pool != NULL);
+
+    const uint32_t H = 512u;
+    uint32_t *hits = (uint32_t *)calloc(H, sizeof(uint32_t));
+    assert(hits != NULL);
+
+    /* l1. Still JPEG (is_jpeg) with default timeout (1500 ms): 600 ms CPU1 (helpers[0]) preemption
+     *     MUST join cleanly via smp_delay_ms(1u) with quarantine_cnt == 0! */
+    {
+        v71r7_smp_set_join_timeout_ms(0u);
+        V71r7SmpStats st0, st1;
+        v71r7_smp_get_stats(&st0);
+        uint32_t entered = 0u;
+        memset(hits, 0, H * sizeof(uint32_t));
+        V67R3SmpCtx ctx = { hits, H, 1u, 600u, &entered, NULL };
+        int undrained = v71r7_smp_run_stripes_copy(FX_Z8_LUT_HELPER_JPEG, H, 16u,
+                                                   v67_r3_smp_cb, &ctx, sizeof(ctx),
+                                                   FX_Z8_HB_JPEG_LANE0);
+        assert(entered == 1u);
+        assert(undrained == 0);
+        for (uint32_t r = 0u; r < H; ++r) {
+            assert(hits[r] == 1u);
+        }
+        v71r7_smp_get_stats(&st1);
+        assert(st1.quarantine_cnt == st0.quarantine_cnt && st1.quarantine_cnt == 0u);
+        assert(st1.sync_yields >= st0.sync_yields + 100u);
+        assert(st1.online_helpers == 2u && st1.available_helpers == 2u);
+        assert(v71r7_smp_online_helpers() == 2u);
+    }
+
+    /* l2. Delayed drain recovery: helper times out into QUARANTINED -> drains asynchronously to
+     *     QUAR_DRAINED (without exiting task/thread!) -> next frame automatically clears w->job,
+     *     CAS-restores PARKED, and dispatches dual-core Rear stripes to helpers[0] again! */
+    {
+        v71r7_smp_set_join_timeout_ms(15u);
+        uint32_t entered = 0u;
+        memset(hits, 0, H * sizeof(uint32_t));
+        V67R3SmpCtx ctx_slow = { hits, H, 1u, 80u, &entered, NULL };
+        int undrained = v71r7_smp_run_stripes_copy(FX_Z8_LUT_HELPER_REAR, H, 16u,
+                                                   v67_r3_smp_cb, &ctx_slow, sizeof(ctx_slow),
+                                                   FX_Z8_HB_REAR_STEP);
+        assert(entered == 1u);
+        assert(undrained == (1 << 0));
+        assert((__atomic_load_n(&pool->helpers[0].phase, __ATOMIC_ACQUIRE) & V71R7_SMP_PHASE_MASK) ==
+               V71R7_SMP_PHASE_QUARANTINED);
+        assert(v71r7_smp_online_helpers() == 1u);
+
+        for (unsigned t = 0u; t < 200u && !v71r7_smp_quarantine_drained(); ++t) {
+            usleep(2000u);
+        }
+        assert(v71r7_smp_quarantine_drained() == 1);
+        assert((__atomic_load_n(&pool->helpers[0].phase, __ATOMIC_ACQUIRE) & V71R7_SMP_PHASE_MASK) ==
+               V71R7_SMP_PHASE_QUAR_DRAINED);
+        /* As soon as helpers[0] drains & re-parks at cv/SEM_WAIT (EVEN BEFORE next dispatch!),
+         * online_helpers & available_helpers MUST report 2 (never stuck at 1)! */
+        assert(v71r7_smp_online_helpers() == 2u);
+        for (uint32_t r = 0u; r < H; ++r) {
+            assert(hits[r] == 1u);
+        }
+
+        /* Next Rear frame: helpers[0] MUST auto-recover from QUAR_DRAINED -> PARKED and run stripes! */
+        v71r7_smp_set_join_timeout_ms(0u);
+        V71r7SmpStats st_before, st_after;
+        v71r7_smp_get_stats(&st_before);
+        assert(st_before.online_helpers == 2u && st_before.available_helpers == 2u);
+        entered = 0u;
+        memset(hits, 0, H * sizeof(uint32_t));
+        V67R3SmpCtx ctx_fast = { hits, H, 1u, 0u, &entered, NULL };
+        undrained = v71r7_smp_run_stripes_copy(FX_Z8_LUT_HELPER_REAR, H, 16u,
+                                               v67_r3_smp_cb, &ctx_fast, sizeof(ctx_fast),
+                                               FX_Z8_HB_REAR_STEP);
+        assert(undrained == 0);
+        assert(entered == 1u); /* Proves helpers[0] woke up & executed stripes on the very next frame! */
+        for (uint32_t r = 0u; r < H; ++r) {
+            assert(hits[r] == 1u);
+        }
+        v71r7_smp_get_stats(&st_after);
+        assert(st_after.helper_stripes[0] > st_before.helper_stripes[0]);
+        assert(st_after.online_helpers == 2u && st_after.available_helpers == 2u);
+        assert(v71r7_smp_online_helpers() == 2u);
+        assert((__atomic_load_n(&pool->helpers[0].phase, __ATOMIC_ACQUIRE) & V71R7_SMP_PHASE_MASK) ==
+               V71R7_SMP_PHASE_PARKED);
+    }
+
+    /* l3. Production Rear default timeout (override_ms == 0 -> 250 ms) + 100 ms grace-drain
+     *     in-place recovery: 290 ms Rear stall triggers quarantine at 250 ms, drains during
+     *     grace drain, and returns undrained == 0 with helpers[0] ALREADY restored to PARKED! */
+    {
+        v71r7_smp_set_join_timeout_ms(0u);
+        V71r7SmpStats st0, st1;
+        v71r7_smp_get_stats(&st0);
+        uint32_t entered = 0u;
+        memset(hits, 0, H * sizeof(uint32_t));
+        V67R3SmpCtx ctx_grace = { hits, H, 1u, 290u, &entered, NULL };
+        int undrained = v71r7_smp_run_stripes_copy(FX_Z8_LUT_HELPER_REAR, H, 16u,
+                                                   v67_r3_smp_cb, &ctx_grace, sizeof(ctx_grace),
+                                                   FX_Z8_HB_REAR_STEP);
+        assert(entered == 1u);
+        assert(undrained == 0);
+        for (uint32_t r = 0u; r < H; ++r) {
+            assert(hits[r] == 1u);
+        }
+        v71r7_smp_get_stats(&st1);
+        assert(st1.quarantine_cnt == st0.quarantine_cnt + 1u); /* Rear stayed 250 ms, NOT 1500 ms! */
+        assert(st1.online_helpers == 2u && st1.available_helpers == 2u);
+        assert(pool->helpers[0].job == NULL && pool->helpers[0].job_gen == 0u);
+        assert((__atomic_load_n(&pool->helpers[0].phase, __ATOMIC_ACQUIRE) & V71R7_SMP_PHASE_MASK) ==
+               V71R7_SMP_PHASE_PARKED);
+    }
+
+    /* l4. True deadlock isolation: a helper stuck forever inside job->fn never reaches QUAR_DRAINED,
+     *     stays permanently QUARANTINED across 10 dispatches (> 4 job_ring slots), and its pinned
+     *     job_ring slot is NEVER reused! */
+    {
+        v71r7_smp_set_join_timeout_ms(15u);
+        uint32_t entered = 0u;
+        uint32_t deadlock_hold = 1u;
+        uint32_t *dead_hits = (uint32_t *)calloc(H, sizeof(uint32_t));
+        assert(dead_hits != NULL);
+        V67R3SmpCtx ctx_dead = { dead_hits, H, 2u /* helpers[1] */, 0u, &entered, &deadlock_hold };
+        int undrained = v71r7_smp_run_stripes_copy(FX_Z8_LUT_HELPER_JPEG, H, 16u,
+                                                   v67_r3_smp_cb, &ctx_dead, sizeof(ctx_dead),
+                                                   FX_Z8_HB_JPEG_LANE0);
+        assert(entered == 1u);
+        assert(undrained == (1 << 1));
+        assert(v71r7_smp_quarantine_drained() == 0);
+        assert((__atomic_load_n(&pool->helpers[1].phase, __ATOMIC_ACQUIRE) & V71R7_SMP_PHASE_MASK) ==
+               V71R7_SMP_PHASE_QUARANTINED);
+
+        V71r7SmpJob *pinned_job = pool->helpers[1].job;
+        assert(pinned_job != NULL);
+        uint64_t pinned_gen = __atomic_load_n(&pinned_job->generation, __ATOMIC_ACQUIRE);
+
+        v71r7_smp_set_join_timeout_ms(0u);
+        for (unsigned round = 0u; round < 10u; ++round) {
+            uint32_t h0_entered = 0u;
+            memset(hits, 0, H * sizeof(uint32_t));
+            V67R3SmpCtx ctx_ok = { hits, H, 1u, 0u, &h0_entered, NULL };
+            int rc_u = v71r7_smp_run_stripes_copy(FX_Z8_LUT_HELPER_JPEG, H, 16u,
+                                                  v67_r3_smp_cb, &ctx_ok, sizeof(ctx_ok),
+                                                  FX_Z8_HB_JPEG_LANE0);
+            assert(rc_u == 0);
+            assert(h0_entered == 1u);
+            for (uint32_t r = 0u; r < H; ++r) {
+                assert(hits[r] == 1u);
+            }
+            /* Deadlocked helpers[1] MUST remain QUARANTINED and its pinned job_ring slot untouched! */
+            assert((__atomic_load_n(&pool->helpers[1].phase, __ATOMIC_ACQUIRE) & V71R7_SMP_PHASE_MASK) ==
+                   V71R7_SMP_PHASE_QUARANTINED);
+            assert(pool->helpers[1].job == pinned_job);
+            assert(__atomic_load_n(&pinned_job->generation, __ATOMIC_ACQUIRE) == pinned_gen);
+            assert(v71r7_smp_quarantine_drained() == 0);
+            assert(v71r7_smp_online_helpers() == 1u);
+        }
+
+        /* Release simulated deadlock latch for clean ASan thread teardown & verify recovery too */
+        __atomic_store_n(&deadlock_hold, 0u, __ATOMIC_RELEASE);
+        for (unsigned t = 0u; t < 200u && !v71r7_smp_quarantine_drained(); ++t) {
+            usleep(2000u);
+        }
+        assert(v71r7_smp_quarantine_drained() == 1);
+        assert((__atomic_load_n(&pool->helpers[1].phase, __ATOMIC_ACQUIRE) & V71R7_SMP_PHASE_MASK) ==
+               V71R7_SMP_PHASE_QUAR_DRAINED);
+        assert(v71r7_smp_online_helpers() == 2u);
+
+        uint32_t h1_entered = 0u;
+        memset(hits, 0, H * sizeof(uint32_t));
+        V67R3SmpCtx ctx_rec = { hits, H, 2u, 0u, &h1_entered, NULL };
+        assert(v71r7_smp_run_stripes_copy(FX_Z8_LUT_HELPER_JPEG, H, 16u,
+                                          v67_r3_smp_cb, &ctx_rec, sizeof(ctx_rec),
+                                          FX_Z8_HB_JPEG_LANE0) == 0);
+        assert(h1_entered == 1u);
+        assert(v71r7_smp_online_helpers() == 2u);
+        free(dead_hits);
+    }
+
+    /* l5. Concurrent epoch 0 -> fx_z8_lut_io_reopen(1) serialization + back-to-back
+     *     QUARANTINED -> QUAR_DRAINED -> PARKED recovery under parallel Rear & JPEG threads */
+    {
+        v71r7_smp_set_join_timeout_ms(2u);
+        for (unsigned round = 0u; round < 16u; ++round) {
+            if ((round & 3u) == 0u) {
+                __atomic_store_n(&gate->state, 0u, __ATOMIC_RELEASE);
+            } else if ((round & 3u) == 1u) {
+                fx_z8_lut_io_reopen(gate, 0);
+            }
+            uint32_t *round_hits = (uint32_t *)calloc(H, sizeof(uint32_t));
+            assert(round_hits != NULL);
+            uint32_t entered = 0u;
+            V67R3SmpCtx ctx_c = { round_hits, H, (round & 1u) ? 1u : 2u,
+                                  ((round % 3u) == 0u) ? 6u : 0u, &entered, NULL };
+            uint64_t own = (round & 1u) ? FX_Z8_LUT_HELPER_REAR : FX_Z8_LUT_HELPER_JPEG;
+            unsigned hbs = (round & 1u) ? FX_Z8_HB_REAR_STEP : FX_Z8_HB_JPEG_LANE0;
+            int und = v71r7_smp_run_stripes_copy(own, H, 16u, v67_r3_smp_cb, &ctx_c, sizeof(ctx_c), hbs);
+            if (und != 0) {
+                for (unsigned t = 0u; t < 200u && !v71r7_smp_quarantine_drained(); ++t) {
+                    usleep(1000u);
+                }
+                assert(v71r7_smp_quarantine_drained() == 1);
+            }
+            for (uint32_t r = 0u; r < H; ++r) {
+                assert(round_hits[r] == 1u);
+            }
+            free(round_hits);
+        }
+        v71r7_smp_set_join_timeout_ms(0u);
+        assert(v71r7_smp_online_helpers() == 2u);
+    }
+
+    free(hits);
+    v71r7_lut_runtime_shutdown_for_test();
+    printf("  PASS (l)\n");
+}
+
 int main(void)
 {
     memset(v71r7_host_dram_region, 0, sizeof(v71r7_host_dram_region));
@@ -2612,8 +2917,9 @@ int main(void)
     test_i_r11_direct_4mib_lut();
     test_j_r10_stp_and_copy_plane_smp();
     test_k_r17_pool_suspend_and_undrained_smp();
+    test_l_v67_r3_jpeg_1500ms_and_quar_drained_recovery();
 
     v71r7_lut_runtime_shutdown_for_test();
-    printf("\n=== ALL 11 V71.7-r17 LUT CORE & XM6 HARDENING TEST GROUPS (a..k) PASSED (ASan+UBSan CLEAN) ===\n");
+    printf("\n=== ALL 12 V71.7-r17/V6.7 LUT CORE & XM6 HARDENING TEST GROUPS (a..l) PASSED (ASan+UBSan CLEAN) ===\n");
     return 0;
 }

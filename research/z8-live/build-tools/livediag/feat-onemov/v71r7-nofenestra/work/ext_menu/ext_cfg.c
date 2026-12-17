@@ -614,7 +614,9 @@ static void run_sc_machine(ExtCfgCtx *ctx, char drv) {
             if (fd >= 0 && (uint32_t)fd != 0x7fff0000u) {
                 rep.result = SC_R_OK;
             } else {
-                rep.result = ((uint32_t)fd == NATIVE_ENOENT) ? SC_R_MISSING : SC_R_FAILED;
+                rep.result = ((uint32_t)fd == NATIVE_ENOENT || (uint32_t)fd == 0x7fff0000u)
+                                 ? SC_R_MISSING
+                                 : SC_R_FAILED;
                 fd = -1;
             }
             break;

@@ -234,6 +234,20 @@ static void env_advance_us(uint64_t us)
     g_env.tick += (us * (g_env.freq / 1000000U));
 }
 
+/* Phase 1 RTOS Priority Orchestration Tracker (tskpri 30 <-> 42, > WTDG_C3 40) */
+static uint32_t g_pw_cur_prio         = 30U;
+static uint32_t g_pw_drop_42_calls    = 0U;
+static uint32_t g_pw_restore_30_calls = 0U;
+static uint32_t g_pw_emerg_calls      = 0U;
+static uint32_t g_fs_drain_boost_on   = 0U;
+static uint32_t g_fs_drain_boost_off  = 0U;
+static int      g_release_cache_on_sleep = 0;
+static uint32_t g_pw_prio_in_lut      = 0U;
+static uint32_t g_pw_prio_in_hdf      = 0U;
+static uint32_t g_pw_prio_in_grain    = 0U;
+static uint32_t g_pw_prio_in_dcache   = 0U;
+static uint32_t g_pw_prio_in_pool     = 0U;
+
 static void env_reset(void)
 {
     for (int i = 0; i < MOCK_MAX_WS_ALLOCS; ++i) {
@@ -249,6 +263,18 @@ static void env_reset(void)
     }
     memset(v71r7_host_dram_region, 0, sizeof(v71r7_host_dram_region));
     memset(&g_env, 0, sizeof(g_env));
+    g_pw_cur_prio = 30U;
+    g_pw_drop_42_calls = 0U;
+    g_pw_restore_30_calls = 0U;
+    g_pw_emerg_calls = 0U;
+    g_fs_drain_boost_on = 0U;
+    g_fs_drain_boost_off = 0U;
+    g_release_cache_on_sleep = 0;
+    g_pw_prio_in_lut = 0U;
+    g_pw_prio_in_hdf = 0U;
+    g_pw_prio_in_grain = 0U;
+    g_pw_prio_in_dcache = 0U;
+    g_pw_prio_in_pool = 0U;
 
     g_env.freq = 24000000ULL;
     g_env.tick = 1000ULL * 24000ULL; /* Start at 1000 ms */
@@ -349,6 +375,7 @@ int v71r7_lut_apply_nv12_rows(uint8_t *y, uint8_t *uv, uint32_t width, uint32_t 
     if (!g_env.lut_active) {
         return 0;
     }
+    g_pw_prio_in_lut = g_pw_cur_prio;
     *cache_gen_inout = g_env.lut_gen;
     cache_4mib[0] = g_env.lut_gen;
     if (first_row == 0U) {
@@ -459,6 +486,52 @@ extern uint32_t v71r7_host_test_get_display_claim(void);
 extern void v71r7_host_test_get_r15_state(uint8_t *live_indep_out, uint16_t *indep_skips_out,
                                           size_t *ctx_size_out);
 extern void v71r7_host_test_get_r24_state(uint8_t *src_120hz_out, uint8_t *vsync_120hz_out);
+extern int  v71r7_layer0_urgent_drain_pending(void);
+extern int  v71r7_layer0_viewfinder_active(void);
+
+void v71r7_photo_worker_set_render_prio(int low_prio)
+{
+    if (low_prio && v71r7_layer0_urgent_drain_pending()) {
+        low_prio = 0;
+    }
+    if (low_prio) {
+        /* Global lock-inversion proof across ALL 27 suites: NEVER drop to 42 while holding any lock! */
+        assert(g_env.ws_config_mutex_depth == 0U && "dropped to prio 42 while holding CONFIG_MUTEX!");
+        assert(g_env.pool_lock_depth == 0U && "dropped to prio 42 while holding POOL_MUTEX!");
+        assert(v71r7_host_test_get_display_claim() == 0U && "dropped to prio 42 while holding display_claim!");
+        if (g_pw_cur_prio != 42U) {
+            g_pw_cur_prio = 42U;
+            ++g_pw_drop_42_calls;
+        }
+    } else {
+        if (g_pw_cur_prio != 30U) {
+            g_pw_cur_prio = 30U;
+            ++g_pw_restore_30_calls;
+        }
+    }
+}
+
+void v71r7_photo_worker_emergency_boost(void)
+{
+    ++g_pw_emerg_calls;
+    g_pw_cur_prio = 30U;
+}
+
+void filmsim_runtime_drain_boost_workers(int boost)
+{
+    if (boost) ++g_fs_drain_boost_on;
+    else       ++g_fs_drain_boost_off;
+}
+
+static void release_cache_reader_on_sleep_cb(uint32_t ms, uint32_t call_idx)
+{
+    (void)ms;
+    (void)call_idx;
+    if (g_release_cache_on_sleep) {
+        g_release_cache_on_sleep = 0;
+        v71r7_layer0_cache_release();
+    }
+}
 
 /* V71.7-r8 Demand-driven Layer0->Live push & independent Live pacing strong mocks */
 typedef struct {
@@ -549,6 +622,7 @@ int filmsim_runtime_photo_active(void)
 
 int v71r7_host_ws_config_lock(void)
 {
+    assert(g_pw_cur_prio == 30U && "CONFIG_MUTEX acquired at render prio 42!");
     ++g_env.ws_config_lock_calls;
     if (g_env.ws_fail_config_lock) {
         return 0;
@@ -840,6 +914,7 @@ void v71r7_host_ws_clean(uintptr_t addr, uint32_t bytes, uint32_t mode)
     ++g_env.ws_clean_calls;
     if (ws_find_by_cpu(addr, NULL) >= 0) {
         ++g_env.ws_bank_clean_calls;
+        g_pw_prio_in_dcache = g_pw_cur_prio;
     }
     if (bytes > g_env.ws_max_dcache_chunk) {
         g_env.ws_max_dcache_chunk = bytes;
@@ -966,6 +1041,8 @@ uintptr_t v71r7_host_stock_complete_cb(void)   { return (uintptr_t)0x40E9A570ULL
 
 int v71r7_host_pool_lock_timed(uint32_t tmout_ms)
 {
+    assert(g_pw_cur_prio == 30U && "POOL_MUTEX acquired at render prio 42!");
+    g_pw_prio_in_pool = g_pw_cur_prio;
     g_env.pool_last_tmout_ms = tmout_ms;
     if (g_env.pool_busy) {
         return 0;
@@ -1089,6 +1166,9 @@ typedef struct {
     uint32_t last_tok_fused_magic;
     uint8_t  last_tok_req_flags;
     int8_t   last_tok_live_slot;
+
+    /* V6.7 Red Halation intra-frame cancel/yield probe */
+    void    (*on_apply_hdf_cancel)(void *fs_ptr, int (*cancelled)(void *), void *cancel_ctx);
 } MockFilmSim;
 
 typedef struct {
@@ -1137,6 +1217,7 @@ static int mock_fs_apply_hdf(void *ctx, uint8_t *y_cpu, uint8_t *uv_cpu,
     scratch_512k[scratch_bytes - 1U] = 0x55U;
 
     ++fs->hdf_calls;
+    g_pw_prio_in_hdf = g_pw_cur_prio;
     fs->last_hdf_is_evf = is_evf;
     fs->last_hdf_y_dma = y_dma;
     fs->last_hdf_uv_dma = uv_dma;
@@ -1163,6 +1244,9 @@ static int mock_fs_apply_hdf(void *ctx, uint8_t *y_cpu, uint8_t *uv_cpu,
     }
     if (fs->on_apply_hdf) {
         fs->on_apply_hdf(fs, fs->hdf_calls);
+    }
+    if (fs->on_apply_hdf_cancel) {
+        fs->on_apply_hdf_cancel(fs, cancelled, cancel_ctx);
     }
     return 0;
 }
@@ -1286,6 +1370,7 @@ static int mock_fs_apply_grain(void *ctx, uint8_t *y_cpu,
 {
     MockFilmSim *fs = (MockFilmSim *)ctx;
     ++fs->grain_calls;
+    g_pw_prio_in_grain = g_pw_cur_prio;
     if (g_env.order_len < 64U) {
         g_env.order_log[g_env.order_len++] = 3U;
     }
@@ -7273,6 +7358,581 @@ static void test_suite25_r28_photo_active_evf_yield_and_lut_keep(void)
     printf("  PASS (25a EVF photo_active=1 -> 30fps sync+yield+SMP=0, evf_pace_30=0, instant 60fps recovery; 25b 400ms blackout disp_stock_pass=0)\n");
 }
 
+/* ============================================================================
+ * Suite 26: V6.7 Red Halation (style=3/4) AF/Watchdog Stability & Pipeline Fixes
+ *   26a: 3-bit hdf_style in evf_pace_cfg_sig distinguishes style=4 (Aura, 0x42)
+ *        from style=0 (Standard, 0x02) even with identical cfg_version.
+ *   26b: Intra-frame ARM_HAL_COOP_SLICE_US (14 ms) cooperative SLEEP_MS(1U) yield
+ *        fires between SMP stages when elapsed >= 14 ms, NEVER fires while
+ *        FX_Z8_LUT_HELPERS is held, and returns 0 (frame completes cleanly).
+ *   26c: LCD Red Halation + 3D LUT enforces Pre-LUT optical order (HDF -> LUT -> Grain),
+ *        skips futile forward Live->LCD reuse (0 spurious live_reuse_misses),
+ *        persists slice_start across REAR_STREAMING, records post-render
+ *        last_neon_frame_ms, and fires mandatory post-frame SLEEP_MS(1U) every frame.
+ *   26d: EVF Red Halation (style=4, 1280x852) runs Pre-LUT synchronously without
+ *        XM6 async begin, locks clean 30 fps (need_vsync == 2), skips
+ *        evf_fast_yield_source SLEEP_MS(0) spin, and never trips evf_pace_30 / probe60.
+ * ============================================================================ */
+static uint32_t g_s26_intra_yields_held = 0U;
+static uint32_t g_s26_intra_yields_jpeg = 0U;
+static uint32_t g_s26_intra_yields_free = 0U;
+static int      g_s26_cancel_rc_held = -1;
+static int      g_s26_cancel_rc_jpeg = -1;
+static int      g_s26_cancel_rc_free = -1;
+
+static void s26_on_apply_hdf_cancel(void *fs_ptr, int (*cancelled)(void *), void *cancel_ctx)
+{
+    (void)fs_ptr;
+    assert(cancelled != NULL && cancel_ctx != NULL);
+
+    /* Simulate 11 ms sub-batch runtime (>= 10 ms ARM_HAL_COOP_SLICE_US) */
+    env_advance_us(11000U);
+
+    /* Case 1: While FX_Z8_LUT_HELPER_REAR is held, render_cancelled_cb MUST NOT sleep! */
+    FxZ8LutIoGate *gate = v71r7_io_gate();
+    uint32_t ep = fx_z8_lut_io_epoch(gate);
+    assert(ep != 0U);
+    assert(fx_z8_lut_helpers_take(gate, ep, FX_Z8_LUT_HELPER_REAR) == 1);
+    uint32_t slp_before = g_env.sleep_ms1_calls;
+    g_s26_cancel_rc_held = cancelled(cancel_ctx);
+    g_s26_intra_yields_held = g_env.sleep_ms1_calls - slp_before;
+    fx_z8_lut_helpers_drop(gate, FX_Z8_LUT_HELPER_REAR);
+
+    /* Case 2: Priority-inversion guard — while preempted prio-31 Still JPEG holds
+     *         FX_Z8_LUT_HELPER_JPEG (and FX_Z8_LUT_HELPER_REAR == 0), prio-30 LiveView
+     *         MUST yield SLEEP_MS(1U) so prio 31..40 tasks on CPU2 are never starved! */
+    __atomic_fetch_or(&gate->state, FX_Z8_LUT_HELPER_JPEG, __ATOMIC_ACQ_REL);
+    slp_before = g_env.sleep_ms1_calls;
+    g_s26_cancel_rc_jpeg = cancelled(cancel_ctx);
+    g_s26_intra_yields_jpeg = g_env.sleep_ms1_calls - slp_before;
+    __atomic_fetch_and(&gate->state, ~FX_Z8_LUT_HELPER_JPEG, __ATOMIC_ACQ_REL);
+
+    /* Case 3: Next 11 ms sub-batch between Rear SMP stages (helpers == 0) MUST yield
+     *         SLEEP_MS(1U) and return 0 (frame NOT aborted)! */
+    env_advance_us(11000U);
+    slp_before = g_env.sleep_ms1_calls;
+    g_s26_cancel_rc_free = cancelled(cancel_ctx);
+    g_s26_intra_yields_free = g_env.sleep_ms1_calls - slp_before;
+}
+
+static void test_suite26_v67_arm_halation_rtos_coop_and_pipeline(void)
+{
+    printf("[Suite 26] V6.7 Red Halation (style=3/4) 14ms intra-frame yield, post-frame yield, 3-bit style sig & EVF 30fps lock...\n");
+
+    uint8_t *evf_src = alloc_aligned_512(0x1C2000U);
+    uint8_t *lcd_src1 = alloc_aligned_512(0x1C2000U);
+    uint8_t *lcd_src2 = alloc_aligned_512(0x1C2000U);
+    uint8_t *tee_y = alloc_aligned_512(1024U * 682U);
+    uint8_t *tee_uv = alloc_aligned_512(1024U * 341U);
+    fill_source_frame(evf_src, 1280U, 852U, 48U, 108U);
+    fill_source_frame(lcd_src1, 1024U, 682U, 52U, 112U);
+    fill_source_frame(lcd_src2, 1024U, 682U, 56U, 116U);
+
+    /* --- 26a & 26d: EVF style=0 -> style=4 (Aura) cfg_sig non-collision + 30 fps lock --- */
+    env_reset();
+    env_set_route_evf();
+    assert(v71r7_layer0_init() == 0);
+    g_env.lut_active = 1;
+    g_env.lut_gen = 26U;
+    v71r7_layer0_notify_lut_changed(26U, 1);
+
+    MockFilmSim fs;
+    memset(&fs, 0, sizeof(fs));
+    /* Start at style=0 (Standard Medium = 0x02), cfg_version = 7 */
+    fs.state = (V71r7WysiwygState){
+        .active = 1U, .hdf_level = 0x02U, .zf_intensity = 2U, .xm6_mode = 0U, .cfg_version = 7U
+    };
+    V71r7WysiwygOps wops = {
+        .ctx = &fs,
+        .query_state = mock_fs_query_state,
+        .is_still_capturing = mock_fs_is_still_capturing,
+        .apply_hdf_nv12 = mock_fs_apply_hdf,
+        .apply_grain_nv12 = mock_fs_apply_grain,
+        .begin_hdf_nv12 = mock_fs_begin_hdf,
+        .poll_hdf_done = mock_fs_poll_hdf,
+        .finish_hdf_nv12 = mock_fs_finish_hdf,
+        .apply_grain_and_tee_nv12 = mock_fs_apply_grain_and_tee,
+    };
+    assert(v71r7_layer0_set_wysiwyg_ops(&wops) == 0);
+    assert(step_bounded(1U) == V71R7_L0_OK);
+
+    const Layer0Metrics *m = v71r7_layer0_metrics_ptr();
+    for (int i = 0; i < 6; ++i) {
+        env_advance_us(16667U);
+        v71r7_layer0_vsync_hook(3U);
+    }
+    g_env.lut_cost_us = 2000U;
+    s10_enqueue_evf_frame(evf_src);
+    s10_enqueue_evf_frame(evf_src);
+    assert(step_bounded(1U) == V71R7_L0_OK);
+    uint32_t ema_before = 0U;
+    v71r7_host_test_get_r11_state(NULL, &ema_before, NULL, NULL, NULL, NULL, NULL, NULL);
+    assert(ema_before >= 2000U);
+
+    /* Switch ONLY hdf_style from 0 -> 4 (0x02 -> 0x42, Aura Medium) keeping cfg_version == 7!
+     * With 3-bit style in evf_pace_cfg_sig, make_frame resets EVF pacing EMA immediately
+     * before grading the new Aura frame, runs Pre-LUT synchronously (0 async_begin_calls),
+     * locks need_vsync == 2, skips evf_fast_yield_source, and forces post-frame SLEEP_MS(1U)! */
+    fs.state.hdf_level = 0x42U; /* style=4 (Aura), level=2 */
+    fs.async_begin_calls = 0U;
+    g_env.stage_order_len = 0U;
+    uint32_t slp0 = g_env.sleep_ms1_calls;
+    uint32_t grd0 = atomic_load(&m->grades);
+    /* Give 2 VSyncs so need_vsync == 2 allows immediate Aura frame grade */
+    env_advance_us(16667U);
+    v71r7_layer0_vsync_hook(3U);
+    env_advance_us(16667U);
+    v71r7_layer0_vsync_hook(3U);
+    s10_enqueue_evf_frame(evf_src);
+    g_env.yield_calls = 0U;
+    assert(step_bounded(1U) == V71R7_L0_OK);
+    assert(atomic_load(&m->grades) == grd0 + 1U);
+    assert(fs.async_begin_calls == 0U); /* ARM-only Aura never submits XM6 async! */
+    assert(g_env.sleep_ms1_calls >= slp0 + 1U); /* Mandatory post-frame SLEEP_MS(1U) fired! */
+    assert(g_env.yield_calls == 0U); /* Zero SLEEP_MS(0) spin in evf_fast_yield_source! */
+    assert(g_env.stage_order_len >= 2U &&
+           g_env.stage_order_log[0] == V71R7_L0_STAGE_HDF &&
+           g_env.stage_order_log[1] == V71R7_L0_STAGE_LUT); /* Pre-LUT optical order! */
+
+    /* +1 VSync only on EVF Aura -> need_vsync == 2 skips odd VSync cleanly (30 fps lock)! */
+    uint32_t grd1 = atomic_load(&m->grades);
+    env_advance_us(16667U);
+    v71r7_layer0_vsync_hook(3U);
+    s10_enqueue_evf_frame(evf_src);
+    assert(step_bounded(1U) == V71R7_L0_OK);
+    assert(atomic_load(&m->grades) == grd1);
+
+    /* +2nd VSync -> grades Aura Frame 2 cleanly with evf_pace_30 == 0 & probe_fails == 0! */
+    env_advance_us(16667U);
+    v71r7_layer0_vsync_hook(3U);
+    s10_enqueue_evf_frame(evf_src);
+    assert(step_bounded(1U) == V71R7_L0_OK);
+    assert(atomic_load(&m->grades) == grd1 + 1U);
+    uint8_t p30 = 99U;
+    uint32_t p_fails = 99U;
+    v71r7_host_test_get_r11_state(&p30, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+    v71r7_host_test_get_r12_state(NULL, &p_fails, NULL, NULL);
+    assert(p30 == 0U && p_fails == 0U);
+
+    /* Prove 26a cfg_sig non-collision directly: switching 0x42 -> 0x02 with SAME cfg_version=7
+     * resets evf_ema_frame_us before grading (verify no alias between style=4 and style=0)! */
+    fs.state.hdf_level = 0x02U;
+    fs.on_async_begin = NULL;
+    env_advance_us(16667U);
+    v71r7_layer0_vsync_hook(3U);
+    /* Only +1 VSync: style=4 would have skipped (need_vsync==2), whereas style=0 resets pacing
+     * via cfg_sig mismatch (0x42 != 0x02) and grades immediately on +1 VSync! */
+    uint32_t grd_sw = atomic_load(&m->grades);
+    s10_enqueue_evf_frame(evf_src);
+    assert(step_bounded(1U) == V71R7_L0_OK);
+    assert(atomic_load(&m->grades) == grd_sw + 1U);
+
+    /* --- 26e: 120 Hz EVF (8.333 ms/VSync) true 30.00 fps lock (need_vsync == 4U)
+     *          + >= 8 ms post-frame breathing floor when a heavy EVF frame overruns VSync! --- */
+    env_reset();
+    env_set_route_evf();
+    assert(v71r7_layer0_init() == 0);
+    g_env.lut_active = 1;
+    g_env.lut_gen = 265U;
+    v71r7_layer0_notify_lut_changed(265U, 1);
+    memset(&fs, 0, sizeof(fs));
+    fs.state = (V71r7WysiwygState){
+        .active = 1U, .hdf_level = 0x42U /* style=4 Aura, level=2 */,
+        .zf_intensity = 2U, .xm6_mode = 0U, .cfg_version = 19U
+    };
+    assert(v71r7_layer0_set_wysiwyg_ops(&wops) == 0);
+    assert(step_bounded(1U) == V71R7_L0_OK);
+    m = v71r7_layer0_metrics_ptr();
+    /* Pump 6 VSyncs at 120 Hz (8333 us) so evf_is_120hz(s) == 1 */
+    for (int i = 0; i < 6; ++i) {
+        env_advance_us(8333U);
+        v71r7_layer0_vsync_hook(3U);
+    }
+    s10_enqueue_evf_frame(evf_src);
+    s10_enqueue_evf_frame(evf_src);
+    assert(step_bounded(1U) == V71R7_L0_OK);
+    uint32_t grd_120 = atomic_load(&m->grades);
+    assert(grd_120 == 1U);
+
+    /* VSync +1, +2 (60 fps = 16.67 ms!), and +3 (25.00 ms) MUST ALL skip on 120 Hz EVF! */
+    for (int v = 1; v <= 3; ++v) {
+        env_advance_us(8333U);
+        v71r7_layer0_vsync_hook(3U);
+        s10_enqueue_evf_frame(evf_src);
+        assert(step_bounded(1U) == V71R7_L0_OK);
+        assert(atomic_load(&m->grades) == grd_120);
+    }
+    /* VSync +4 (33.33 ms = true 30.00 fps!) grades Frame 2 cleanly */
+    env_advance_us(8334U);
+    v71r7_layer0_vsync_hook(3U);
+    s10_enqueue_evf_frame(evf_src);
+    assert(step_bounded(1U) == V71R7_L0_OK);
+    assert(atomic_load(&m->grades) == grd_120 + 1U);
+
+    /* Overrun test: advance 4 VSyncs during a heavy 36 ms EVF frame so VSync wait is 0 ms,
+     * then enqueue next frame immediately (+0 ms after end of heavy frame). Worker MUST
+     * still sleep >= 8 ms (ARM_HAL_MIN_POST_IDLE_MS) before grading Frame 3! */
+    for (int v = 0; v < 4; ++v) {
+        env_advance_us(8334U);
+        v71r7_layer0_vsync_hook(3U);
+    }
+    g_env.lut_cost_us = 36000U;
+    s10_enqueue_evf_frame(evf_src);
+    assert(step_bounded(2U) == V71R7_L0_OK);
+    assert(atomic_load(&m->grades) == grd_120 + 2U);
+    g_env.lut_cost_us = 0U;
+    for (int v = 0; v < 5; ++v) {
+        v71r7_layer0_vsync_hook(3U); /* VSyncs already ticked while CPU2 was busy */
+    }
+    s10_enqueue_evf_frame(evf_src);
+    uint64_t t_over0 = g_env.tick;
+    uint32_t slp_over0 = g_env.sleep_ms1_calls;
+    /* Within +4 ms (< 8 ms floor), step_bounded(1) MUST delay without grading yet */
+    for (int t = 0; t < 4; ++t) {
+        assert(step_bounded(1U) == V71R7_L0_OK);
+        assert(atomic_load(&m->grades) == grd_120 + 2U);
+    }
+    /* Completing the 8 ms post-frame idle floor grades Frame 3 cleanly */
+    for (int t = 0; t < 8 && atomic_load(&m->grades) == grd_120 + 2U; ++t) {
+        assert(step_bounded(1U) == V71R7_L0_OK);
+    }
+    assert(atomic_load(&m->grades) == grd_120 + 3U);
+    assert(g_env.sleep_ms1_calls >= slp_over0 + 8U);
+    assert((g_env.tick - t_over0) >= 8ULL * (g_env.freq / 1000ULL));
+
+    /* --- 26b & 26c: LCD Red Halation (style=3) 10ms intra-frame yield, JPEG prio-inversion
+     *                guard, post-LUT yield, prefer_reverse_feed, 33ms 30fps cap & >=8ms floor --- */
+    env_reset();
+    assert(v71r7_layer0_init() == 0);
+    g_env.lut_active = 1;
+    g_env.lut_gen = 27U;
+    v71r7_layer0_notify_lut_changed(27U, 1);
+    g_env.live_push_enable = 1;
+    g_env.live_push_dst_y = tee_y;
+    g_env.live_push_dst_uv = tee_uv;
+
+    memset(&fs, 0, sizeof(fs));
+    fs.state = (V71r7WysiwygState){
+        .active = 1U, .hdf_level = 0x32U /* style=3 Strict, level=2 */,
+        .zf_intensity = 2U, .xm6_mode = 0U, .cfg_version = 11U
+    };
+    fs.on_apply_hdf_cancel = s26_on_apply_hdf_cancel;
+    assert(v71r7_layer0_set_wysiwyg_ops(&wops) == 0);
+    assert(step_bounded(1U) == V71R7_L0_OK);
+
+    m = v71r7_layer0_metrics_ptr();
+    _Alignas(8) uint8_t pkt[0x40];
+    uint64_t rect = 0U, stamp = 26001U;
+    env_advance_ms(50U); /* Ensure non-zero start clock */
+    build_enqueue_packet(pkt, &rect, 1024U, 682U, 0U,
+                         (uintptr_t)lcd_src1, (uintptr_t)(lcd_src1 + 0x12C000U));
+    assert(v71r7_layer0_enqueue_hook(0U, pkt, &rect, &stamp,
+                                     (void *)v71r7_host_stock_complete_cb()) == 1U);
+    ++stamp;
+    build_enqueue_packet(pkt, &rect, 1024U, 682U, 0U,
+                         (uintptr_t)lcd_src2, (uintptr_t)(lcd_src2 + 0x12C000U));
+    assert(v71r7_layer0_enqueue_hook(0U, pkt, &rect, &stamp,
+                                     (void *)v71r7_host_stock_complete_cb()) == 1U);
+
+    /* Make 3D LUT cost 11 ms (>= 10 ms ARM_HAL_COOP_SLICE_US) so post-LUT render_cancelled_cb
+     * fires a 3rd intra-frame SLEEP_MS(1U) before Grain, plus 1 post-frame SLEEP_MS(1U) = 4!
+     * Use step_bounded(1U) so ZERO wait_no_source idle loops contaminate sleep_ms1_calls! */
+    g_env.lut_cost_us = 11000U;
+    g_env.live_reuse_calls = 0U;
+    g_env.sleep_ms1_calls = 0U;
+    g_env.stage_order_len = 0U;
+    g_s26_intra_yields_held = 99U;
+    g_s26_intra_yields_jpeg = 0U;
+    g_s26_intra_yields_free = 0U;
+    g_s26_cancel_rc_held = -1;
+    g_s26_cancel_rc_jpeg = -1;
+    g_s26_cancel_rc_free = -1;
+    uint32_t wns0 = atomic_load(&m->wait_no_source);
+
+    assert(step_bounded(4U) == V71R7_L0_OK);
+    assert(atomic_load(&m->grades) == 1U);
+    assert(atomic_load(&m->wait_no_source) == wns0); /* ZERO vacuous wait_no_source spins! */
+    assert(g_s26_cancel_rc_held == 0 && g_s26_intra_yields_held == 0U); /* Never slept with REAR helper held! */
+    assert(g_s26_cancel_rc_jpeg == 0 && g_s26_intra_yields_jpeg == 1U); /* Yielded cleanly when JPEG helper held! */
+    assert(g_s26_cancel_rc_free == 0 && g_s26_intra_yields_free == 1U); /* Yielded cleanly between SMP sub-batches! */
+    assert(g_env.sleep_ms1_calls == 4U); /* Exact: 2 intra-HDF + 1 post-LUT + 1 mandatory post-frame! */
+    assert(g_env.live_reuse_calls == 0U); /* prefer_reverse_feed skipped forward Live->LCD poll! */
+    assert(atomic_load(&m->live_reuse_misses) == 0U); /* ZERO spurious live_reuse_misses! */
+    assert(g_env.live_push_begin_calls == 1U && g_env.live_push_commit_ok == 1U);
+    assert(g_env.stage_order_len >= 2U &&
+           g_env.stage_order_log[0] == V71R7_L0_STAGE_HDF &&
+           g_env.stage_order_log[1] == V71R7_L0_STAGE_LUT);
+
+    /* Genuine back-to-back LCD throttle check (Frame 1 took 36 ms > 25 ms, so Frame 2 queued
+     * immediately MUST enforce the >= 8 ms post-render breathing floor before grading!): */
+    fs.on_apply_hdf_cancel = NULL;
+    g_env.lut_cost_us = 0U;
+    ++stamp;
+    build_enqueue_packet(pkt, &rect, 1024U, 682U, 0U,
+                         (uintptr_t)lcd_src1, (uintptr_t)(lcd_src1 + 0x12C000U));
+    assert(v71r7_layer0_enqueue_hook(0U, pkt, &rect, &stamp,
+                                     (void *)v71r7_host_stock_complete_cb()) == 1U);
+    /* 1 ms already slept post-Frame 1; next 5 ms (total 6 ms < 8 ms floor) MUST throttle! */
+    for (int t = 0; t < 5; ++t) {
+        assert(step_bounded(1U) == V71R7_L0_OK);
+        assert(atomic_load(&m->grades) == 1U);
+    }
+    /* Reaching >= 8 ms post-Frame 1 grades fast Frame 2 cleanly */
+    for (int t = 0; t < 4 && atomic_load(&m->grades) == 1U; ++t) {
+        assert(step_bounded(1U) == V71R7_L0_OK);
+    }
+    assert(atomic_load(&m->grades) == 2U);
+
+    /* Fast Frame 2 (~0 ms render) -> Frame 3 queued immediately MUST enforce 33 ms (~30 fps) cap! */
+    ++stamp;
+    build_enqueue_packet(pkt, &rect, 1024U, 682U, 0U,
+                         (uintptr_t)lcd_src2, (uintptr_t)(lcd_src2 + 0x12C000U));
+    assert(v71r7_layer0_enqueue_hook(0U, pkt, &rect, &stamp,
+                                     (void *)v71r7_host_stock_complete_cb()) == 1U);
+    env_advance_ms(20U); /* 21 ms elapsed since Frame 2 start (< 33 ms ARM_HAL_FRAME_PERIOD_MS!) */
+    assert(step_bounded(1U) == V71R7_L0_OK);
+    assert(atomic_load(&m->grades) == 2U); /* Genuine 33 ms LCD throttle held! */
+    env_advance_ms(12U); /* >= 33 ms elapsed -> grades Frame 3 + mandatory post-frame SLEEP_MS(1U) */
+    uint32_t slp_thr = g_env.sleep_ms1_calls;
+    assert(step_bounded(1U) == V71R7_L0_OK);
+    assert(atomic_load(&m->grades) == 3U);
+    assert(g_env.sleep_ms1_calls == slp_thr + 1U);
+
+    free(evf_src);
+    free(lcd_src1);
+    free(lcd_src2);
+    free(tee_y);
+    free(tee_uv);
+    printf("  PASS (26a 3-bit style=4!=0 cfg_sig, 26b 10ms intra-frame yield + REAR/JPEG prio-inv guard, 26c LCD 33ms/8ms throttle + 0-miss reverse-feed, 26d/e 60Hz & 120Hz EVF 30fps lock + 8ms overrun floor)\n");
+}
+
+/* ============================================================================
+ * Suite 27: Phase 1 Real-Camera Autopsy Guardrails — Dynamic tskpri 30 <-> 42
+ *           (> WTDG_C3 40), Non-PI Lock Protection, Emergency Drain Boost,
+ *           Viewfinder Dual-Run Gate & 120 Hz AF Readout 20 fps Adaptive Drop
+ * ============================================================================ */
+static void test_suite27_v67_rtos_prio_orchestration_and_af120(void)
+{
+    printf("[Suite 27] Phase 1 RTOS prio 30<->42 (>WTDG 40), emergency boost & 120Hz AF 20fps drop...\n");
+    uint8_t *lcd_src1 = alloc_aligned_512(0x1C2000U);
+    uint8_t *lcd_src2 = alloc_aligned_512(0x1C2000U);
+    uint8_t *evf_src  = alloc_aligned_512(0x1C2000U);
+    fill_source_frame(lcd_src1, 1024U, 682U, 72U, 132U);
+    fill_source_frame(lcd_src2, 1024U, 682U, 84U, 136U);
+    fill_source_frame(evf_src,  1280U, 852U, 96U, 124U);
+
+    /* --- 27a: Dynamic tskpri 30 <-> 42 across lock scopes & pixel render + lag=0 respot --- */
+    env_reset();
+    assert(v71r7_layer0_init() == 0);
+    g_env.lut_active = 1;
+    g_env.lut_gen = 270U;
+    v71r7_layer0_notify_lut_changed(270U, 1);
+
+    MockFilmSim fs;
+    memset(&fs, 0, sizeof(fs));
+    fs.state = (V71r7WysiwygState){
+        .active = 1U, .hdf_level = 0x32U /* Red Halation Strict L2 */,
+        .zf_intensity = 2U, .xm6_mode = 0U, .cfg_version = 1U
+    };
+    V71r7WysiwygOps wops = {
+        .ctx = &fs,
+        .query_state = mock_fs_query_state,
+        .is_still_capturing = mock_fs_is_still_capturing,
+        .apply_hdf_nv12 = mock_fs_apply_hdf,
+        .apply_grain_nv12 = mock_fs_apply_grain,
+    };
+    assert(v71r7_layer0_set_wysiwyg_ops(&wops) == 0);
+    /* Arm workspace (must acquire CONFIG_MUTEX at prio 30) */
+    assert(step_bounded(1U) == V71R7_L0_OK);
+    assert(g_pw_cur_prio == 30U);
+    assert(v71r7_layer0_viewfinder_active() == 1);
+    assert(v71r7_layer0_urgent_drain_pending() == 0);
+
+    /* Set source_lag = 0 so layer0_verify_lag0_respot ALSO acquires POOL_MUTEX mid-render! */
+    v71r7_layer0_set_source_lag(0U);
+    _Alignas(8) uint8_t pkt[0x40];
+    uint64_t rect = 0U, stamp = 27001U;
+    build_enqueue_packet(pkt, &rect, 1024U, 682U, 0U,
+                         (uintptr_t)lcd_src1, (uintptr_t)(lcd_src1 + 0x12C000U));
+    assert(v71r7_layer0_enqueue_hook(0U, pkt, &rect, &stamp,
+                                     (void *)v71r7_host_stock_complete_cb()) == 1U);
+
+    g_pw_drop_42_calls = 0U;
+    g_pw_restore_30_calls = 0U;
+    assert(step_bounded(1U) == V71R7_L0_OK);
+    assert(atomic_load(&v71r7_layer0_metrics_ptr()->grades) == 1U);
+    /* Pure pixel stages + chunked D-Cache Clean MUST run at tskpri = 42 (> WTDG_C3 40)! */
+    assert(g_pw_prio_in_hdf == 42U);
+    assert(g_pw_prio_in_lut == 42U);
+    assert(g_pw_prio_in_grain == 42U);
+    assert(g_pw_prio_in_dcache == 42U);
+    /* Pool mutex (copy_source_frame + lag=0 respot) MUST run at tskpri = 30! */
+    assert(g_pw_prio_in_pool == 30U);
+    /* Worker step MUST always exit back at tskpri = 30 so menu SD card I/O never runs at 42! */
+    assert(g_pw_cur_prio == 30U);
+    /* Entry drop + post-copy drop + post-respot drop >= 3 transitions, matched by restores! */
+    assert(g_pw_drop_42_calls >= 3U && g_pw_restore_30_calls >= 3U);
+
+    /* --- 27b: All 4 cross-core urgent drain entry points emergency-boost 42 -> 30 --- */
+    /* 1. cache_invalidate_before_swap (uncontended + contended cache_readers PI boost) */
+    g_pw_cur_prio = 42U;
+    uint32_t em0 = g_pw_emerg_calls;
+    v71r7_layer0_cache_invalidate_before_swap();
+    assert(g_pw_emerg_calls == em0 + 1U && g_pw_cur_prio == 30U);
+    assert(g_fs_drain_boost_on == 0U && g_fs_drain_boost_off == 0U);
+
+    /* Re-warm cache_ready_gen via 1 graded frame, hold cache_readers=1 as demoted Live reader,
+     * and verify contended cache_invalidate_before_swap boosts FilmSim workers & re-boosts photo_worker! */
+    ++stamp;
+    build_enqueue_packet(pkt, &rect, 1024U, 682U, 0U,
+                         (uintptr_t)lcd_src2, (uintptr_t)(lcd_src2 + 0x12C000U));
+    assert(v71r7_layer0_enqueue_hook(0U, pkt, &rect, &stamp,
+                                     (void *)v71r7_host_stock_complete_cb()) == 1U);
+    env_advance_ms(60U);
+    assert(step_bounded(1U) == V71R7_L0_OK);
+    uint32_t cgen = 0U;
+    assert(v71r7_layer0_cache_acquire(&cgen) != NULL && cgen == 270U);
+    g_pw_cur_prio = 42U;
+    em0 = g_pw_emerg_calls;
+    g_release_cache_on_sleep = 1;
+    g_env.on_sleep = release_cache_reader_on_sleep_cb;
+    v71r7_layer0_cache_invalidate_before_swap();
+    g_env.on_sleep = NULL;
+    assert(g_pw_emerg_calls >= em0 + 2U && g_pw_cur_prio == 30U);
+    assert(g_fs_drain_boost_on == 1U && g_fs_drain_boost_off == 1U);
+
+    /* 2. still_capturing suppresses viewfinder_active() so Live Photo post-roll isn't blocked */
+    fs.still_capturing = 1;
+    assert(v71r7_layer0_viewfinder_active() == 0);
+    fs.still_capturing = 0;
+    assert(v71r7_layer0_viewfinder_active() == 1);
+
+    /* 3. pool_suspend boosts 42 -> 30, sets urgent_drain_pending()==1, blocks re-drop to 42! */
+    g_pw_cur_prio = 42U;
+    em0 = g_pw_emerg_calls;
+    v71r7_layer0_pool_suspend();
+    assert(g_pw_emerg_calls >= em0 + 1U && g_pw_cur_prio == 30U);
+    assert(v71r7_layer0_urgent_drain_pending() == 1);
+    assert(v71r7_layer0_viewfinder_active() == 0);
+    /* Attempting set_render_prio(1) while urgent_drain_pending()==1 MUST stay at 30U! */
+    v71r7_photo_worker_set_render_prio(1);
+    assert(g_pw_cur_prio == 30U);
+    v71r7_layer0_pool_resume();
+    assert(v71r7_layer0_urgent_drain_pending() == 0);
+
+    /* 4. lifecycle_stop & power_sync_hook(POWER_OFF_SYNC=10) boost 42 -> 30 */
+    assert(step_bounded(1U) == V71R7_L0_OK);
+    g_pw_cur_prio = 42U;
+    em0 = g_pw_emerg_calls;
+    v71r7_layer0_lifecycle_stop();
+    assert(g_pw_emerg_calls >= em0 + 1U && g_pw_cur_prio == 30U);
+
+    env_reset();
+    assert(v71r7_layer0_init() == 0);
+    g_env.lut_active = 1;
+    g_env.lut_gen = 271U;
+    v71r7_layer0_notify_lut_changed(271U, 1);
+    assert(step_bounded(1U) == V71R7_L0_OK);
+    g_pw_cur_prio = 42U;
+    em0 = g_pw_emerg_calls;
+    v71r7_power_sync_hook(10U /* POWER_OFF_SYNC */, 0U);
+    assert(g_pw_emerg_calls >= em0 + 1U && g_pw_cur_prio == 30U);
+    assert(v71r7_layer0_urgent_drain_pending() == 1);
+    assert(v71r7_layer0_viewfinder_active() == 0);
+
+    /* --- 27c: 120 Hz High-Speed AF Readout (evf_src_is_120hz) -> ~20 fps (50 ms) Drop --- */
+    /* 1. LCD 1024x682 with 8.333 ms (120 Hz) ISP AF enqueue cadence -> 50 ms frame period! */
+    env_reset();
+    assert(v71r7_layer0_init() == 0);
+    g_env.lut_active = 1;
+    g_env.lut_gen = 272U;
+    v71r7_layer0_notify_lut_changed(272U, 1);
+    assert(v71r7_layer0_set_wysiwyg_ops(&wops) == 0);
+    assert(step_bounded(1U) == V71R7_L0_OK);
+    const Layer0Metrics *m = v71r7_layer0_metrics_ptr();
+
+    /* Pump 5 frames at 8333 us intervals so evf_src_is_120hz(s) latches 1! */
+    for (int i = 0; i < 5; ++i) {
+        env_advance_us(8333U);
+        ++stamp;
+        uint8_t *sbuf = (i & 1) ? lcd_src2 : lcd_src1;
+        build_enqueue_packet(pkt, &rect, 1024U, 682U, 0U,
+                             (uintptr_t)sbuf, (uintptr_t)(sbuf + 0x12C000U));
+        assert(v71r7_layer0_enqueue_hook(0U, pkt, &rect, &stamp,
+                                         (void *)v71r7_host_stock_complete_cb()) == 1U);
+    }
+    uint8_t src120 = 0U;
+    v71r7_host_test_get_r24_state(&src120, NULL);
+    assert(src120 == 1U);
+
+    assert(step_bounded(1U) == V71R7_L0_OK);
+    assert(atomic_load(&m->grades) == 1U);
+
+    /* At +38 ms (> 33 ms normal cap, < 50 ms AF120 cap!), LCD Red Halation MUST throttle! */
+    env_advance_ms(37U); /* +1 ms post-frame sleep + 37 ms = 38 ms */
+    ++stamp;
+    build_enqueue_packet(pkt, &rect, 1024U, 682U, 0U,
+                         (uintptr_t)lcd_src1, (uintptr_t)(lcd_src1 + 0x12C000U));
+    assert(v71r7_layer0_enqueue_hook(0U, pkt, &rect, &stamp,
+                                     (void *)v71r7_host_stock_complete_cb()) == 1U);
+    assert(step_bounded(1U) == V71R7_L0_OK);
+    assert(atomic_load(&m->grades) == 1U); /* Held by 50 ms ARM_HAL_AF120_PERIOD_MS! */
+
+    /* Reaching >= 50 ms grades Frame 2 cleanly (~20 fps during 120 Hz AF readout)! */
+    env_advance_ms(13U);
+    assert(step_bounded(1U) == V71R7_L0_OK);
+    assert(atomic_load(&m->grades) == 2U);
+
+    /* 2. 60 Hz EVF with 120 Hz ISP AF enqueue -> need_vsync == 3U (20.00 fps = 50.00 ms)! */
+    env_reset();
+    env_set_route_evf();
+    assert(v71r7_layer0_init() == 0);
+    g_env.lut_active = 1;
+    g_env.lut_gen = 273U;
+    v71r7_layer0_notify_lut_changed(273U, 1);
+    assert(v71r7_layer0_set_wysiwyg_ops(&wops) == 0);
+    assert(step_bounded(1U) == V71R7_L0_OK);
+    m = v71r7_layer0_metrics_ptr();
+    /* 60 Hz EVF VSync (16.667 ms) + 120 Hz ISP enqueue (8.333 ms) */
+    for (int i = 0; i < 6; ++i) {
+        env_advance_us(8333U);
+        s10_enqueue_evf_frame(evf_src);
+        if ((i & 1) == 1) {
+            v71r7_layer0_vsync_hook(3U);
+        }
+    }
+    uint8_t vs120 = 99U;
+    v71r7_host_test_get_r24_state(&src120, &vs120);
+    assert(src120 == 1U && vs120 == 0U);
+    assert(step_bounded(1U) == V71R7_L0_OK);
+    assert(atomic_load(&m->grades) == 1U);
+
+    /* VSync +1 (16.67 ms) AND VSync +2 (33.33 ms = 30 fps) MUST BOTH skip (need_vsync == 3U)! */
+    for (int v = 1; v <= 2; ++v) {
+        env_advance_us(8333U);
+        s10_enqueue_evf_frame(evf_src);
+        env_advance_us(8334U);
+        s10_enqueue_evf_frame(evf_src);
+        v71r7_layer0_vsync_hook(3U);
+        assert(step_bounded(1U) == V71R7_L0_OK);
+        assert(atomic_load(&m->grades) == 1U);
+    }
+    /* VSync +3 (50.00 ms = 20.00 fps) grades Frame 2 cleanly! */
+    env_advance_us(8333U);
+    s10_enqueue_evf_frame(evf_src);
+    env_advance_us(8334U);
+    s10_enqueue_evf_frame(evf_src);
+    v71r7_layer0_vsync_hook(3U);
+    assert(step_bounded(1U) == V71R7_L0_OK);
+    assert(atomic_load(&m->grades) == 2U);
+    assert(g_pw_cur_prio == 30U);
+
+    free(lcd_src1);
+    free(lcd_src2);
+    free(evf_src);
+    printf("  PASS (27a tskpri 30<->42 + global lock-inv proof, 27b 4x urgent-drain boost, 27c LCD+EVF 120Hz AF 50ms/20fps drop)\n");
+}
+
 int main(void)
 {
     test_suite1_dormant_and_early_boot();
@@ -7300,8 +7960,10 @@ int main(void)
     test_suite23_r24_evf_120hz_isp_on_60hz_vsync();
     test_suite24_r25_evf_halfpress_af_3dlut_overlap_and_60hz_lock();
     test_suite25_r28_photo_active_evf_yield_and_lut_keep();
+    test_suite26_v67_arm_halation_rtos_coop_and_pipeline();
+    test_suite27_v67_rtos_prio_orchestration_and_af120();
 
     env_reset(); /* Final clean teardown for LeakSanitizer */
-    printf("\nALL 25 V71.7-r28 LAYER 0 HOST SUITES PASSED (0 errors, 0 leaks)!\n");
+    printf("\nALL 27 V71.7-r28+V6.7 LAYER 0 HOST SUITES PASSED (0 errors, 0 leaks)!\n");
     return 0;
 }

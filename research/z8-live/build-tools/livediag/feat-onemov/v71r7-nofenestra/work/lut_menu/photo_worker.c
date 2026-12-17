@@ -31,7 +31,14 @@
 #define ROM_HEAP_FREE   FN(0x40d2c448, void (*)(void *))
 #define ROM_CRE_TSK     FN(0x40185064, int32_t (*)(const void *))
 #define ROM_STA_TSK     FN(0x401855e0, int32_t (*)(int32_t))
+#define ROM_CHG_PRI     FN(0x401861b0, int32_t (*)(int32_t, uint32_t))
 #define ROM_DLY_TSK     FN(0x40187b00, int32_t (*)(uint32_t))
+
+#ifdef V71R7_HOST_TEST
+#define PW_RTOS_SEC
+#else
+#define PW_RTOS_SEC __attribute__((noinline, section(".filmsim.rtos")))
+#endif
 
 typedef struct {
     uint32_t  attributes;
@@ -545,7 +552,8 @@ static FxResult file_open_cb(void *context, const char *path, uint32_t flags, in
     v71r7_heartbeat_enter(FX_Z8_HB_WORKER, FX_Z8_STAGE_WORKER_CARD_IO, 0u, FX_Z8_HB_CARD_OPEN);
     *fd = w_card_open(ctx, path, flags, 0u);
     v71r7_heartbeat_enter(FX_Z8_HB_WORKER, FX_Z8_STAGE_WORKER_STEP, 0u, ctx->worker.job);
-    if ((uint32_t)*fd == NATIVE_ENOENT) {
+    if ((uint32_t)*fd == NATIVE_ENOENT || (uint32_t)*fd == 0x7FFF0000u) {
+        *fd = -1;
         fx_z8_lut_io_drop(v71r7_io_gate());
         return FX_EMPTY;
     }
@@ -1355,6 +1363,82 @@ uint32_t photo_worker_idle_delay_for_test(void) {
 }
 #endif
 
+__attribute__((weak)) int v71r7_layer0_urgent_drain_pending(void) {
+    return 0;
+}
+
+#ifndef V71R7_HOST_TEST
+static inline int pw_rtos_context_ok(int require_cpu2_and_dsp) {
+    uint64_t daif = 0u, mpidr = 0u;
+    uintptr_t tp = 0u;
+    __asm__ volatile("mrs %0, daif\n\tmrs %1, tpidr_el1\n\tmrs %2, mpidr_el1"
+                     : "=r"(daif), "=r"(tp), "=r"(mpidr));
+    if ((daif & 0x80u) != 0u) return 0;
+    if (tp < UINT64_C(0xa00000000) || tp >= UINT64_C(0xa40000000) || (tp & 7u) != 0u) return 0;
+    if (require_cpu2_and_dsp && ((unsigned)(mpidr & 15u) + 1u) != PHOTO_WORKER_CPU2_PROC) return 0;
+    const volatile uint32_t *pcb = (const volatile uint32_t *)tp;
+    if (*(const volatile uint64_t *)tp == 0u || pcb[0x50u / 4u] != 0u) return 0;
+    if (require_cpu2_and_dsp && pcb[0x14u / 4u] == 0u) return 0;
+    return 1;
+}
+#endif
+
+PW_RTOS_SEC void v71r7_photo_worker_emergency_boost(void) {
+    PhotoMenuCtx *ctx = photo_menu_ctx();
+    if (!ctx) return;
+    PhotoWorkerState *w = &ctx->worker;
+    if (w->task_phase != 2u || w->task_id < 1) return;
+#ifndef V71R7_HOST_TEST
+    /* TPRI_INI (0u) restores task's creation priority (itskpri == PHOTO_WORKER_PRIORITY == 30u)
+     * atomically under the 3-core SMP kernel scheduler lock 0xa04b70510. */
+    if (pw_rtos_context_ok(0) && ROM_CHG_PRI(w->task_id, 0u) == 0) {
+        atomic_store_explicit(&w->active_prio, PHOTO_WORKER_PRIORITY, memory_order_seq_cst);
+    }
+#else
+    atomic_store_explicit(&w->active_prio, PHOTO_WORKER_PRIORITY, memory_order_seq_cst);
+#endif
+}
+
+PW_RTOS_SEC void v71r7_photo_worker_set_render_prio(int low_prio) {
+    PhotoMenuCtx *ctx = photo_menu_ctx();
+    if (!ctx) return;
+    PhotoWorkerState *w = &ctx->worker;
+    if (w->task_phase != 2u) return;
+    int urgent = v71r7_layer0_urgent_drain_pending();
+    uint32_t target = (low_prio && !urgent) ? PHOTO_WORKER_RENDER_PRIO : PHOTO_WORKER_PRIORITY;
+    uint32_t cur = atomic_load_explicit(&w->active_prio, memory_order_acquire);
+    if (cur == target && !(target == PHOTO_WORKER_PRIORITY && urgent)) {
+        return;
+    }
+#ifndef V71R7_HOST_TEST
+    if (w->task_id < 1 || !pw_rtos_context_ok(1)) return;
+    if (target == PHOTO_WORKER_RENDER_PRIO) {
+        /* Dekker pre-store + recheck BEFORE ROM_CHG_PRI(42):
+         * ROM_CHG_PRI(42) can preempt CPU2 inside the kernel before returning.
+         * Pre-storing active_prio = 42 guarantees active_prio never reports 30 while TCB is 42,
+         * avoids clobbering a concurrent cross-core emergency_boost() upon return, and aborts
+         * the drop if CPU0 opened an urgent drain before entering ROM_CHG_PRI. */
+        atomic_store_explicit(&w->active_prio, PHOTO_WORKER_RENDER_PRIO, memory_order_seq_cst);
+        if (v71r7_layer0_urgent_drain_pending() ||
+            ROM_CHG_PRI(w->task_id, PHOTO_WORKER_RENDER_PRIO) != 0) {
+            atomic_store_explicit(&w->active_prio, PHOTO_WORKER_PRIORITY, memory_order_seq_cst);
+            return;
+        }
+        if (v71r7_layer0_urgent_drain_pending()) {
+            if (ROM_CHG_PRI(w->task_id, 0u) == 0) {
+                atomic_store_explicit(&w->active_prio, PHOTO_WORKER_PRIORITY, memory_order_seq_cst);
+            }
+        }
+    } else {
+        if (ROM_CHG_PRI(w->task_id, 0u) == 0) {
+            atomic_store_explicit(&w->active_prio, PHOTO_WORKER_PRIORITY, memory_order_seq_cst);
+        }
+    }
+#else
+    atomic_store_explicit(&w->active_prio, target, memory_order_seq_cst);
+#endif
+}
+
 #ifndef V71R7_HOST_TEST
 extern void v71nf_ext_cfg_worker_step(void);
 #endif
@@ -1362,12 +1446,22 @@ extern void v71nf_ext_cfg_worker_step(void);
 static void photo_worker_task_entry(void *arg) {
     PhotoMenuCtx *ctx = (PhotoMenuCtx *)arg;
     for (;;) {
+        v71r7_photo_worker_set_render_prio(0);
 #ifndef V71R7_HOST_TEST
         v71nf_ext_cfg_worker_step();
 #endif
         if (!photo_worker_slice()) {
             uint32_t delay_ms = photo_worker_idle_delay_ms(ctx);
+            int drop_idle = !photo_worker_pending() &&
+                            ctx->worker.job == JOB_NONE &&
+                            ctx->worker.scan == SCAN_NONE;
+            if (drop_idle) {
+                v71r7_photo_worker_set_render_prio(1);
+            }
             (void)w_task_delay(ctx, delay_ms);
+            if (drop_idle) {
+                v71r7_photo_worker_set_render_prio(0);
+            }
         }
     }
 }
@@ -1453,6 +1547,7 @@ static void boot_with_plat(PhotoMenuCtx *prealloc_or_null) {
     ctx->size = (uint32_t)sizeof(*ctx);
     ctx->worker.directory = -1;
     ctx->worker.cube_fd = -1;
+    atomic_store_explicit(&ctx->worker.active_prio, PHOTO_WORKER_PRIORITY, memory_order_relaxed);
 
     /* Allocate 32 KiB worker stack (16B-aligned) on kernel heap. */
     void *stack_raw = w_heap_alloc(ctx, PHOTO_WORKER_STACK_BYTES + 16u, 16u);

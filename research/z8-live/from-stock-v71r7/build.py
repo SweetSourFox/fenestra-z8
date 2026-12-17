@@ -2021,7 +2021,7 @@ __FILMSIM__
     # 8. Per-object FP / non-kernel SIMD / Q-spill audit (65 objects: 60 scalar + 5 NEON kernels)
     fp_re = re.compile(r'\b(?:fadd|fsub|fmul|fdiv|fmadd|fmsub|fnmadd|fnmsub|fneg|fabs|fsqrt|fcmp|fcmpe|fccmp|fcsel|fcvt[a-z]*|scvtf|ucvtf|frint[a-z]*|fmax[a-z]*|fmin[a-z]*|frecp[a-z]*|frsq[a-z]*)\b')
     simd_re = re.compile(r'\b(?:v\d+\.|[bhsdq]\d+\b|fmov|fadd|fsub|fmul|fdiv|scvtf|ucvtf|fcvtz|fcvt|fcmp|fmadd|fmsub|dup\s|ushll|sshll|uaddw|usubw|uqadd|uqsub|shrn|ld[1-4]\s*\{|st[1-4]\s*\{|movi\s+v)')
-    q_spill_re = re.compile(r'\b(?:str|stp|ldr|ldp)\b.*\bq\d+\b.*\[sp\b')
+    q_spill_re = re.compile(r'\b(?:str|stp|stur|ldr|ldp|ldur)\b.*\bq\d+\b.*\[(?:sp|x29)\b')
     neon_allowed = {
         'filmsim_02-z8_hdf_kernels.c.o',
         'filmsim_07-z8_zf_grain_kernels.c.o',

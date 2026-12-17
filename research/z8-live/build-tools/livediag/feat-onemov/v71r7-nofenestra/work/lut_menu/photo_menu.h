@@ -66,6 +66,7 @@ enum {
     PHOTO_CUBE_CHUNK_BYTES    = 16384u,
     PHOTO_WORKER_STACK_BYTES  = 32768u,
     PHOTO_WORKER_PRIORITY     = 30u,
+    PHOTO_WORKER_RENDER_PRIO  = 42u,  /* TCB prio=41 (>40): strictly below CVSTLV(32), AFLENS(36) & WTDG_C3(40) */
     PHOTO_WORKER_CPU2_PROC    = 3u,   /* 1-based: 1=CPU0, 2=CPU1, 3=CPU2 */
     PHOTO_WORKER_CPU2_AFFIN   = 4u,   /* 1u << (3 - 1) */
     PHOTO_WATCHDOG_PERIOD_MS  = 100u
@@ -405,9 +406,10 @@ typedef struct {
     uint32_t     cache_base;
     uint32_t     cache_ready;
 
-    /* Watchdog cadence */
+    /* Watchdog cadence & dynamic RTOS render-priority tracking */
     uint64_t last_watchdog_tick;
     uint32_t watchdog_polls;
+    _Atomic uint32_t active_prio;
 
     /* 64-byte DMA-aligned I/O buffers (zero ROM globals!) */
     _Alignas(64) uint8_t entry_buffer[PHOTO_DIR_BUF_BYTES];

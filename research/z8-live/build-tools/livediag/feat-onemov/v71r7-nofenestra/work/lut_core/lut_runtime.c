@@ -32,6 +32,8 @@
 /* Weak hook overridden strongly by layer0_provider.c in Bank 1 link:
  * clears Layer 0's cache_ready_gen and drains cache_readers BEFORE ctx->generation changes. */
 __attribute__((weak)) void v71r7_layer0_cache_invalidate_before_swap(void) {}
+__attribute__((weak)) void v71r7_photo_worker_emergency_boost(void) {}
+__attribute__((weak)) void filmsim_runtime_drain_boost_workers(int boost) { (void)boost; }
 
 typedef struct {
     uint32_t magic;
@@ -239,11 +241,22 @@ static void rw_read_unlock(LutCoreCtx *ctx)
 
 static __attribute__((noinline, minsize)) void rw_write_lock(LutCoreCtx *ctx)
 {
+    int boosted = 0;
     for (;;) {
         uint32_t expected = 0u;
         if (__atomic_compare_exchange_n(&ctx->rw_lock, &expected, LUT_RW_WRITER_BIT,
                                         1, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            if (boosted) {
+                filmsim_runtime_drain_boost_workers(0);
+            }
             return;
+        }
+        if ((expected & LUT_RW_WRITER_BIT) == 0u) {
+            v71r7_photo_worker_emergency_boost();
+            if (!boosted) {
+                filmsim_runtime_drain_boost_workers(1);
+                boosted = 1;
+            }
         }
         lut_yield();
     }

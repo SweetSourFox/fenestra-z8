@@ -27,6 +27,9 @@ enum {
     V71R7_SMP_INLINE_CTX_BYTES   = 128u,
     V71R7_SMP_STACK_BYTES        = 16384u,
     V71R7_SMP_PRIORITY           = 30u, /* Strictly below Z8 prio<=28 RT tasks (HEVC/AF-C/CV/audio) */
+    V71R7_SMP_HELPER_PRIORITY    = 42u, /* TCB prio=41 (>40): strictly below stock prio<=40 tasks & WTDG on CPU1/CPU0 */
+    V71R7_SMP_JOIN_TIMEOUT_MS      = 250u, /* Rear/EVF LiveView: tolerates CPU1 USB/PTP (prio 32) preemption */
+    V71R7_SMP_JPEG_JOIN_TIMEOUT_MS = 1500u,/* Offline 45.7MP Still JPEG: tolerates CPU1 RAW/DCF/EXIF (prio 15) burst preemption */
     V71R7_SMP_PHASE_DEAD         = 0u,
     V71R7_SMP_PHASE_PARKED       = 1u,
     V71R7_SMP_PHASE_QUEUED       = 2u,
@@ -89,7 +92,7 @@ typedef struct V71r7SmpPool {
     uint32_t sync_yields;
     uint32_t helper_stripes[V71R7_SMP_HELPER_COUNT];
     uint64_t generation;
-    uint64_t join_timeout_ms_override; /* 0 = default (50ms JPEG / 200ms Rear) */
+    uint64_t join_timeout_ms_override; /* 0 = default (1500ms JPEG / 250ms Rear) */
     V71r7SmpJob    job_ring[V71R7_SMP_JOB_SLOTS];
     V71r7SmpHelper helpers[V71R7_SMP_HELPER_COUNT];
 } V71r7SmpPool;

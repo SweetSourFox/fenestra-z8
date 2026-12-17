@@ -253,6 +253,8 @@ uint32_t v71r7_layer0_set_display_mode(uint32_t mode);
 uint32_t v71r7_layer0_set_copy_mode(uint32_t mode);
 uint32_t v71r7_layer0_set_source_lag(uint32_t lag);
 int      v71r7_layer0_workspace_allocated(void);
+int      v71r7_layer0_urgent_drain_pending(void);
+int      v71r7_layer0_viewfinder_active(void);
 uint32_t v71r7_layer0_last_stages_applied(void);
 const Layer0Metrics    *v71r7_layer0_metrics_ptr(void);
 const RearPowerMetrics *v71r7_layer0_power_metrics_ptr(void);

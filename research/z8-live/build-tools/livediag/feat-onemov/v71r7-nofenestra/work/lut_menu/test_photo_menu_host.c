@@ -691,6 +691,7 @@ typedef struct {
     int       open_dir_count;
     uint32_t  open_calls;
     uint32_t  dir_open_calls;
+    int       enoent_use_7fff0000;
 
     /* Mock Nikon UI state */
     uint8_t    page_buf[0x80];
@@ -795,7 +796,7 @@ static int32_t m_open(void *u, const char *path, uint32_t flags, uint32_t mode) 
         vfs_put_file(e, path, NULL, 0u);
         idx = vfs_find(e, path);
     } else if (idx < 0 || e->nodes[idx].is_dir) {
-        return (int32_t)0x80000010u;
+        return e->enoent_use_7fff0000 ? (int32_t)0x7FFF0000u : (int32_t)0x80000010u;
     }
     for (int fd = 0; fd < VFS_MAX_FDS; ++fd) {
         if (!e->fds[fd].open) {
@@ -1570,6 +1571,18 @@ static void test_suite4_worker_lifecycle(void) {
     pump_slices(15);
     assert(photo_lut_status().phase == PHOTO_READY);
     assert(!strcmp(g_b1.last_prep_path, "cinema.cube"));
+
+    /* Positive missing-file sentinel 0x7FFF0000 (aligning pb-fix37/runtime.c:81):
+     * must NOT bypass *fd < 0 as FX_OK, must drop FxZ8LutIoGate, and return FX_EMPTY (0 media_fault)! */
+    env.enoent_use_7fff0000 = 1;
+    assert(photo_lut_select("missing_7fff.cube", photo_gui_epoch()) != 0u);
+    pump_slices(15);
+    assert(photo_lut_status().phase == PHOTO_MISSING && photo_lut_status().reason == FX_EMPTY);
+    assert((v71r7_io_gate()->state & FX_Z8_LUT_IO_CARD) == 0u);
+    assert(photo_menu_ctx()->worker.media_fault == 0u);
+    assert(atomic_load(&photo_menu_ctx()->worker.retained) == 0u);
+    assert(env.open_fd_count == 0);
+    env.enoent_use_7fff0000 = 0;
 
     photo_worker_shutdown();
     pump_slices(5);
